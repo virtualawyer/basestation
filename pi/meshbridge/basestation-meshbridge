@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Switch the Meshtastic/MeshCore bridge on or off (mesh-api in a container + Mesher's meshapi bridge).
+#   sudo basestation-meshbridge candidates                       USB radios and their serials
+#   sudo basestation-meshbridge on --serial <usb serial> [--network meshtastic|meshcore] [--channel N]
+#   sudo basestation-meshbridge off
+#   basestation-meshbridge status
+# "on" pins that board as /dev/meshradio0 (and keeps it from becoming /dev/rnode0), starts mesh-api,
+# and links Mesher's open group "mesh" with channel N (default 0) of that network both ways.
+set -euo pipefail
+D=/opt/mesh-api
+PY=/opt/mesher/venv/bin/python
+need_root() { [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }; }
+
+mesher_bridge() {   # mesher_bridge on|off [network] [channel]
+  "$PY" - /var/lib/mesher "$@" <<'PY'
+import sys
+from mesher import config as c
+cfg = c.load(sys.argv[1])
+t = cfg.data.setdefault("meshapi", {})
+if sys.argv[2] == "on":
+    t.update({"enabled": True, "url": "http://127.0.0.1:5100", "group": "mesh", "network": sys.argv[3],
+              "channel_index": int(sys.argv[4])})
+else:
+    t["enabled"] = False
+c.save(cfg)
+print(f"mesher: meshapi bridge {sys.argv[2]}")
+PY
+  chown mesher:mesher /var/lib/mesher/config.toml
+}
+
+mesher_group() {    # the bridged group must exist before Mesher loads the extension (as mesher: WAL file owners)
+  runuser -u mesher -- "$PY" - "$1" <<'PY'
+import sys
+from mesher.store import Store
+s = Store("/var/lib/mesher/mesher.db")
+if s.get_group("mesh") is None:
+    s.create_group("mesh", sys.argv[1], f"Bridged both ways with the {sys.argv[1]} radio network", open=True)
+    print("mesher: group mesh created")
+PY
+}
+
+case "${1:-status}" in
+  candidates)
+    for t in /dev/ttyACM* /dev/ttyUSB*; do
+      [ -e "$t" ] || continue
+      props=$(udevadm info -q property -n "$t")
+      prop() { printf '%s\n' "$props" | sed -n "s/^$1=//p" | head -1; }
+      role=""
+      [ "$(readlink -f /dev/rnode0 2>/dev/null)" = "$t" ] && role="(now /dev/rnode0: the Reticulum radio, do NOT use)"
+      [ "$(readlink -f /dev/meshradio0 2>/dev/null)" = "$t" ] && role="(now /dev/meshradio0: the bridge radio)"
+      [ "$(readlink -f /dev/gps0 2>/dev/null)" = "$t" ] && role="(GPS)"
+      echo "$t  $(prop ID_VENDOR_ID):$(prop ID_MODEL_ID)  serial $(prop ID_SERIAL_SHORT)  $(prop ID_MODEL) $role"
+    done ;;
+  on)
+    need_root; shift
+    SERIAL="" NET=meshtastic CH=0
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --serial) SERIAL=${2:?}; shift ;;
+        --network) NET=${2:?}; shift ;;
+        --channel) CH=${2:?}; shift ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    [ -n "$SERIAL" ] || { echo "which board? sudo $0 candidates, then --serial <serial>" >&2; exit 2; }
+    case $NET in meshtastic | meshcore) ;; *) echo "--network meshtastic or meshcore" >&2; exit 2 ;; esac
+    [[ $SERIAL =~ ^[A-Za-z0-9:_.-]+$ ]] || { echo "odd serial: $SERIAL" >&2; exit 2; }
+    [[ $CH =~ ^[0-9]$ ]] || { echo "--channel 0-9" >&2; exit 2; }
+    [ -f "$D/docker-compose.yml" ] || { echo "mesh-api not installed (pi/meshbridge/install.sh)" >&2; exit 1; }
+    sed "s/@SERIAL@/$SERIAL/" "$D/98-meshbridge.rules.in" > /etc/udev/rules.d/98-meshbridge.rules
+    install -m 0644 "$D/99-rnode.rules" /etc/udev/rules.d/99-rnode.rules
+    udevadm control --reload
+    udevadm trigger --subsystem-match=tty --action=add
+    for i in $(seq 1 10); do [ -e /dev/meshradio0 ] && break; sleep 1; done
+    [ -e /dev/meshradio0 ] || { echo "no USB radio with serial $SERIAL (sudo $0 candidates)" >&2; exit 1; }
+    if [ "$(readlink -f /dev/rnode0 2>/dev/null)" = "$(readlink -f /dev/meshradio0)" ]; then
+      echo "that board is also /dev/rnode0: refusing (it is the Reticulum radio?)" >&2; exit 1
+    fi
+    if [ "$NET" = meshtastic ]; then python3 "$D/meshbridge_config.py" "$D/config/config.json" --meshtastic on --meshcore off
+    else python3 "$D/meshbridge_config.py" "$D/config/config.json" --meshtastic off --meshcore on; fi
+    docker compose -f "$D/docker-compose.yml" up -d
+    label=$([ "$NET" = meshtastic ] && echo Meshtastic || echo MeshCore)
+    systemctl stop mesher.service
+    mesher_group "$label"
+    mesher_bridge on "$NET" "$CH"
+    systemctl start mesher.service
+    echo "bridge on: $label channel $CH <-> Mesher group mesh (members join with !join mesh)" ;;
+  off)
+    need_root
+    docker compose -f "$D/docker-compose.yml" down 2>/dev/null || true
+    mesher_bridge off
+    systemctl restart mesher.service
+    echo "bridge off (the board stays pinned as /dev/meshradio0; rm /etc/udev/rules.d/98-meshbridge.rules to free it)" ;;
+  status)
+    echo "radio:     $([ -e /dev/meshradio0 ] && readlink -f /dev/meshradio0 || echo 'none (/dev/meshradio0 missing)')"
+    st=$(docker inspect -f '{{.State.Status}} since {{.State.StartedAt}}' mesh-api 2>/dev/null || true)
+    echo "mesh-api:  ${st:-not running}"
+    "$PY" -c 'from mesher import config as c; t = c.load("/var/lib/mesher").get("meshapi") or {}; print("mesher:    meshapi", "ON" if t.get("enabled") else "off", t.get("network", ""), "channel", t.get("channel_index", 0), "group", t.get("group") or "-")' 2>/dev/null || echo "mesher:    (config not readable; use sudo)" ;;
+  *) echo "usage: $0 candidates | on --serial S [--network meshtastic|meshcore] [--channel N] | off | status" >&2; exit 2 ;;
+esac

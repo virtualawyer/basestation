@@ -1,0 +1,23 @@
+[Unit]
+Description=BaseStation weather download (forecast, bulletin, satellite, map tiles)
+After=network-online.target mesher.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=mesher
+Group=mesher
+# The API key for the digest post; systemd reads the file as root before dropping privileges.
+EnvironmentFile=-/etc/mesher/mesher.env
+# Your area: WEATHER_LAT, WEATHER_LON, WEATHER_TZ, optional WEATHER_BBOX / WEATHER_BULLETIN_URL (see basestation_weather.py).
+EnvironmentFile=-/etc/basestation/weather.env
+Environment=WEATHER_ROOT=/srv/local/weather
+ExecStart=/usr/bin/python3 /opt/basestation/weather/basestation_weather.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=900
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/srv/local/weather

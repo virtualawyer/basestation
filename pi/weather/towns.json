@@ -1,0 +1,1 @@
+{"source":"OpenStreetMap contributors (ODbL), via the Protomaps basemap on this node","built":"","bbox":null,"zooms":[11,13],"fields":["name","lat","lon","kind","population"],"towns":[],"note":"Empty on purpose: build yours with tools/build_towns.py once the offline map is downloaded, then copy it here (or to /opt/basestation/weather/towns.json)."}

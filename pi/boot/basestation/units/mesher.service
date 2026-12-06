@@ -1,0 +1,28 @@
+[Unit]
+Description=Mesher -- Reticulum message router and management API
+After=rnsd.service
+Requires=rnsd.service
+PartOf=rnsd.service
+
+[Service]
+Type=simple
+User=mesher
+Group=mesher
+SupplementaryGroups=dialout
+Environment=MESHER_HOME=/var/lib/mesher
+Environment=HOME=/var/lib/mesher
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/mesher/mesher.env
+ExecStartPre=/bin/sleep 3
+ExecStart=/opt/mesher/venv/bin/mesher run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/mesher
+
+[Install]
+WantedBy=multi-user.target

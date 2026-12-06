@@ -1,0 +1,14 @@
+#!/bin/sh
+# One journal line every 5 minutes with what matters when the node vanishes from the network:
+# Wi-Fi/Ethernet link and address, the gateway answering, signal, temperature, throttling, memory, load.
+# Read back after a hang:  journalctl -b -1 -t basestation-heartbeat   (the boot before the reset)
+gw=$(ip -4 route show default | awk '{print $3; exit}')
+ping_gw=$( [ -n "$gw" ] && ping -c 1 -W 3 "$gw" >/dev/null 2>&1 && echo ok || echo FAIL)
+wl=$(ip -br -4 addr show wlan0 2>/dev/null | awk '{print $2"/"$3}')
+eth=$(ip -br -4 addr show eth0 2>/dev/null | awk '{print $2"/"$3}')
+sig=$(nmcli -t -f IN-USE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null | awk -F: '$1=="*"{print $3"@"$2"%"; exit}')
+temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
+thr=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
+mem=$(awk '/MemAvailable/{printf "%d", $2/1024}' /proc/meminfo)
+load=$(cut -d" " -f1-3 /proc/loadavg)
+echo "gw ${gw:-none} ${ping_gw} | wlan0 ${wl:-none} ${sig:-} | eth0 ${eth:-none} | ${temp}C throttled ${thr:-?} | mem ${mem} MB free | load ${load}"

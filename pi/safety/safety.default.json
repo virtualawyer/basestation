@@ -1,0 +1,10 @@
+{
+  "roster_group": "rollcall",
+  "rollcall_minutes": 60,
+  "notify_peers": [],
+  "sms_contacts": [],
+  "sms_kinds": ["sos", "missing", "geofence", "need"],
+  "cooldown_minutes": 10,
+  "beacon_names": {"0001": "Node001", "0002": "Node002", "0003": "Node003"},
+  "zones": []
+}

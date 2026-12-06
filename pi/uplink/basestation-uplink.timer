@@ -1,0 +1,10 @@
+[Unit]
+Description=BaseStation uplink window check every 30 minutes
+
+[Timer]
+OnCalendar=*:05,35
+Persistent=true
+RandomizedDelaySec=3min
+
+[Install]
+WantedBy=timers.target

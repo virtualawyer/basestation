@@ -1,0 +1,8 @@
+[Unit]
+Description=BaseStation: admin Wi-Fi follows the Ethernet uplink (one check)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/basestation-admin-wifi auto

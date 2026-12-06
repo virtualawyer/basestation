@@ -1,0 +1,4 @@
+# A USB stick whose filesystem is labelled BSBACKUP starts a backup that also lands on the stick
+# (basestation-backup mounts it, copies, verifies, unmounts). Label a stick on the Mac with
+# Disk Utility (MS-DOS FAT or ExFAT, name BSBACKUP) or on the Pi: sudo fatlabel /dev/sdX1 BSBACKUP
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="BSBACKUP", TAG+="systemd", ENV{SYSTEMD_WANTS}+="basestation-backup.service"

@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# BaseStation backup: one encrypted archive of everything that makes this node *this* node
+# (Reticulum + LXMF identities, Mesher database and config, console password hash, tunnel
+# credentials, Wi-Fi profiles, tracks, manuals, beacon logs, units) plus a version manifest.
+#
+#   sudo basestation-backup            make an archive, keep the newest $KEEP, copy to the USB stick
+#   sudo basestation-backup --no-usb   same, never touch a stick
+#   basestation-backup --list          print what goes in and exit
+#
+# Archive: tar | zstd | age, encrypted to the PUBLIC key in /etc/basestation/backup-recipient.txt.
+# The private key never lives on the Pi: keys/basestation-backup.agekey on the Mac (and the
+# go-bag copy). A stolen Pi, stick or Mac backup folder alone cannot open an archive.
+# Output: $OUT/basestation-<host>-<UTC stamp>.tar.zst.age + .sha256, and $OUT/last.json.
+# USB: a filesystem labelled $USB_LABEL (default BSBACKUP) gets a copy in basestation-backups/,
+# plus basestation-restore and RESTORE.txt, so the stick alone carries a field restore.
+set -euo pipefail
+VERSION=1.0.0
+CONF=${BASESTATION_BACKUP_CONF:-/etc/basestation/backup.conf}
+SRC_ROOT=${BACKUP_SRC_ROOT:-/}          # tests point this at a fake tree
+OUT=/var/backups/basestation
+KEEP=4
+USB_LABEL=BSBACKUP
+USB_KEEP=8
+RECIPIENT_FILE=/etc/basestation/backup-recipient.txt
+MESHER_PY=/opt/mesher/venv/bin/python
+[ -f "$CONF" ] && . "$CONF"
+OUT=${BACKUP_OUT:-$OUT}
+RECIPIENT_FILE=${BACKUP_RECIPIENT:-$RECIPIENT_FILE}
+MESHER_PY=${BACKUP_MESHER_PY:-$MESHER_PY}
+
+# Restored every time (relative to /). Keep in step with STATE_PATHS in basestation-restore.
+STATE_PATHS="var/lib/mesher etc/mesher etc/basestation etc/cloudflared root/.cloudflared
+etc/NetworkManager/system-connections var/lib/basestation srv/media/Tracks srv/local/manuals
+opt/homelab-dashboard/config.json etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub
+etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub"
+# Restored only where the target lacks them (provisioning normally installs newer copies).
+SYSTEM_PATHS="etc/netplan
+etc/systemd/system/rnsd.service etc/systemd/system/mesher.service
+etc/systemd/system/basestation-receiver.service etc/systemd/system/basestation-console.service
+etc/systemd/system/basestation-weather.service etc/systemd/system/basestation-weather.timer
+etc/systemd/system/basestation-admin-guard.service
+etc/systemd/system/basestation-backup.service etc/systemd/system/basestation-backup.timer
+etc/systemd/system/cloudflared.service etc/systemd/system/basestation-uplink.service etc/systemd/system/basestation-uplink.timer
+etc/udev/rules.d/98-meshbridge.rules etc/udev/rules.d/98-gps.rules etc/udev/rules.d/99-rnode.rules etc/udev/rules.d/99-basestation-backup.rules
+etc/systemd/system.conf.d/90-basestation-watchdog.conf etc/systemd/journald.conf.d/zz-basestation-journal.conf
+etc/systemd/system/basestation-heartbeat.service etc/systemd/system/basestation-heartbeat.timer usr/local/sbin/basestation-heartbeat
+usr/local/sbin/basestation-admin-wifi etc/profile.d/basestation.sh
+etc/chrony/conf.d/gps.conf etc/default/gpsd opt/meshpi/state/caddy/Caddyfile etc/samba/smb.conf
+etc/hostname etc/hosts"
+# Never copied: live SQLite files (copied through the online backup API instead) and caches.
+EXCLUDES="*.db *.db-wal *.db-shm *.db-journal __pycache__ *.pyc"
+
+USB=1
+while [ $# -gt 0 ]; do
+  case $1 in
+    --no-usb) USB=0 ;;
+    --usb) USB=1 ;;
+    --list) printf 'state:\n'; printf '  /%s\n' $STATE_PATHS; printf 'system (restored only if missing):\n'; printf '  /%s\n' $SYSTEM_PATHS; exit 0 ;;
+    --version) echo "basestation-backup $VERSION"; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+log() { echo "backup: $*"; }
+die() { echo "backup: ERROR: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || [ -n "${BACKUP_SRC_ROOT:-}" ] || die "run with sudo"
+for t in age zstd tar python3 sha256sum; do command -v "$t" >/dev/null || die "$t is not installed (sudo apt install age zstd)"; done
+[ -s "$RECIPIENT_FILE" ] || die "no recipient key in $RECIPIENT_FILE (run pi/backup/install.sh)"
+grep -q '^age1' "$RECIPIENT_FILE" || die "$RECIPIENT_FILE holds no age1... public key"
+
+mkdir -p "$OUT"; chmod 700 "$OUT"
+exec 9>"$OUT/.lock"
+flock -n 9 || die "another backup is running"
+
+SRC=${SRC_ROOT%/}
+HOST=$(cat "$SRC/etc/hostname" 2>/dev/null || hostname)
+STAMP=$(date -u +%Y%m%d-%H%M%SZ)
+NAME="basestation-${HOST}-${STAMP}.tar.zst.age"
+STAGE=$(mktemp -d "${TMPDIR:-/var/tmp}/basestation-backup.XXXXXX")
+chmod 700 "$STAGE"
+cleanup() { rm -rf "$STAGE"; rm -f "$OUT/$NAME.part"; }
+trap cleanup EXIT
+mkdir -p "$STAGE/root"
+
+# --- copy the files -----------------------------------------------------------------------------
+log "collecting files from ${SRC:-/}"
+present="" missing=""
+excl=(); for e in $EXCLUDES; do excl+=(--exclude="$e"); done
+for p in $STATE_PATHS $SYSTEM_PATHS; do
+  if [ -e "$SRC/$p" ] || [ -L "$SRC/$p" ]; then present="$present $p"; else missing="$missing $p"; fi
+done
+# tar keeps owner names (restore maps them to the new Pi's ids), modes and times.
+(cd "$SRC/" && tar -c "${excl[@]}" $present) | tar -x -C "$STAGE/root"
+
+# SQLite databases: the online backup API gives a consistent copy while Mesher keeps writing.
+dbs=$(cd "$SRC/" && for p in $present; do [ -d "$p" ] && find "$p" -name '*.db' -type f; done; true)
+for db in $dbs; do
+  mkdir -p "$STAGE/root/$(dirname "$db")"
+  python3 - "$SRC/$db" "$STAGE/root/$db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=30)
+dst = sqlite3.connect(sys.argv[2])
+src.backup(dst)
+ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
+dst.execute("PRAGMA journal_mode=DELETE")
+dst.close(); src.close()
+if ok != "ok":
+    sys.exit(f"integrity_check: {ok}")
+PY
+  chown --reference="$SRC/$db" "$STAGE/root/$db" 2>/dev/null || true
+  chmod --reference="$SRC/$db" "$STAGE/root/$db"
+  log "sqlite online copy: /$db (integrity ok)"
+done
+
+# --- manifest -----------------------------------------------------------------------------------
+pyver() { [ -x "$MESHER_PY" ] && "$MESHER_PY" -c "import importlib.metadata as m; print(m.version('$1'))" 2>/dev/null || echo unknown; }
+lxmf=unknown transport=unknown
+if [ -x "$MESHER_PY" ] && [ -f "$STAGE/root/var/lib/mesher/identity" ]; then
+  ids=$("$MESHER_PY" - "$STAGE/root/var/lib/mesher" 2>/dev/null <<'PY'
+import os, sys, RNS
+home = sys.argv[1]
+i = RNS.Identity.from_file(os.path.join(home, "identity"))
+t = os.path.join(home, ".reticulum/storage/transport_identity")
+th = RNS.Identity.from_file(t).hash.hex() if os.path.exists(t) else "unknown"
+print(RNS.Destination.hash(i, "lxmf", "delivery").hex(), th)
+PY
+  ) || ids="unknown unknown"
+  read -r lxmf transport <<<"$ids"
+fi
+[ "$lxmf" != unknown ] || log "WARNING: could not compute the LXMF address (no identity or no RNS)"
+grepver() { sed -n "s/^VERSION = \"\(.*\)\"/\1/p" "$1" 2>/dev/null | head -1; }
+{
+  echo "format=basestation-backup/1"
+  echo "created=$(date -u +%FT%TZ)"
+  echo "hostname=$HOST"
+  echo "script=basestation-backup $VERSION"
+  echo "lxmf_address=$lxmf"
+  echo "transport_identity=$transport"
+  echo "mesher_rns=$(pyver mesher-rns)"
+  echo "rns=$(pyver rns)"
+  echo "lxmf=$(pyver lxmf)"
+  echo "console=$(grepver "$SRC/opt/basestation-console/console.py")"
+  echo "weather=$(grepver "$SRC/opt/basestation/weather/basestation_weather.py")"
+  echo "cloudflared=$(cloudflared --version 2>/dev/null | awk '{print $3; exit}')"
+  echo "meshpi=$(cat "$SRC/opt/meshpi-src/VERSION" 2>/dev/null)"
+  echo "os=$(. "$SRC/etc/os-release" 2>/dev/null && echo "$PRETTY_NAME")"
+  echo "kernel=$(uname -r)"
+  echo "model=$(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
+  echo "state_paths=$(echo $STATE_PATHS)"
+  echo "system_paths=$(echo $SYSTEM_PATHS)"
+  echo "missing=$(echo $missing)"
+} >"$STAGE/MANIFEST.txt"
+[ -x "$MESHER_PY" ] && "$MESHER_PY" -m pip freeze >"$STAGE/pip-freeze.txt" 2>/dev/null || true
+systemctl list-unit-files --state=enabled --no-legend >"$STAGE/enabled-units.txt" 2>/dev/null || true
+dpkg-query -W -f '${Package} ${Version}\n' >"$STAGE/packages.txt" 2>/dev/null || true
+(cd "$STAGE/root" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) >"$STAGE/SHA256SUMS"
+log "manifest: lxmf $lxmf, $(wc -l <"$STAGE/SHA256SUMS") files, missing:${missing:- none}"
+
+# --- archive ------------------------------------------------------------------------------------
+umask 077
+tar -C "$STAGE" --sort=name -c . | zstd -q -T0 -10 | age -R "$RECIPIENT_FILE" -o "$OUT/$NAME.part"
+mv "$OUT/$NAME.part" "$OUT/$NAME"
+(cd "$OUT" && sha256sum "$NAME" >"$NAME.sha256")
+SUM=$(cut -d' ' -f1 "$OUT/$NAME.sha256")
+SIZE=$(stat -c %s "$OUT/$NAME")
+log "archive: $OUT/$NAME ($SIZE bytes, sha256 ${SUM:0:16}...)"
+
+prune() {  # prune DIR KEEP: newest KEEP archives stay
+  ls -1t "$1"/basestation-*.tar.zst.age 2>/dev/null | tail -n +"$(($2 + 1))" | while read -r f; do
+    rm -f "$f" "$f.sha256"; log "pruned $(basename "$f")"
+  done
+}
+prune "$OUT" "$KEEP"
+
+# --- USB stick ----------------------------------------------------------------------------------
+usb=absent
+if [ "$USB" = 1 ] && [ -z "${BACKUP_SRC_ROOT:-}" ] && dev=$(blkid -L "$USB_LABEL" 2>/dev/null) && [ -n "$dev" ]; then
+  mnt=$(findmnt -n -o TARGET --source "$dev" | head -1 || true)
+  ours=0
+  if [ -z "$mnt" ]; then
+    mnt=/run/basestation-backup-usb; mkdir -p "$mnt"
+    mount -o noatime "$dev" "$mnt" && ours=1 || { log "WARNING: could not mount $dev"; mnt=""; }
+  fi
+  if [ -n "$mnt" ]; then
+    d="$mnt/basestation-backups"; mkdir -p "$d"
+    cp "$OUT/$NAME" "$d/$NAME.part" && mv "$d/$NAME.part" "$d/$NAME"
+    cp "$OUT/$NAME.sha256" "$d/"
+    for tool in /usr/local/sbin/basestation-restore /usr/local/sbin/basestation-clone-image; do [ -f "$tool" ] && cp "$tool" "$d/"; done
+    [ -f /usr/local/share/basestation/RESTORE.txt ] && cp /usr/local/share/basestation/RESTORE.txt "$d/"
+    sync
+    if (cd "$d" && sha256sum -c --quiet "$NAME.sha256"); then usb="$dev"; log "USB: copied to $dev ($d)"; else usb="verify-failed"; log "WARNING: USB copy failed its checksum"; fi
+    prune "$d" "$USB_KEEP"
+    sync
+    [ "$ours" = 1 ] && umount "$mnt"
+  fi
+elif [ "$USB" = 1 ]; then
+  log "USB: no filesystem labelled $USB_LABEL plugged in (skipped)"
+fi
+
+printf '{"time": "%s", "archive": "%s", "sha256": "%s", "size": %s, "lxmf_address": "%s", "usb": "%s", "version": "%s"}\n' \
+  "$(date -u +%FT%TZ)" "$NAME" "$SUM" "$SIZE" "$lxmf" "$usb" "$VERSION" >"$OUT/last.json"
+log "done"

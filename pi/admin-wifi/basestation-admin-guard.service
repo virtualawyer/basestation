@@ -1,0 +1,17 @@
+[Unit]
+Description=BaseStation: no forwarding between the admin Wi-Fi subnet (10.42.0.0/24) and the wired side (eth0)
+# Matches the admin subnet, not just the interface, so wlan0 can still be the uplink when it is a
+# Wi-Fi client (testing: eth0 feeds BaseStation900's WAN through wlan0). The rules live in mangle
+# FORWARD, which runs before filter FORWARD, so NetworkManager's shared-mode ACCEPT rules and
+# Docker's chains cannot bypass them.
+After=network-pre.target
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for d in "-s 10.42.0.0/24 -o eth0" "-i eth0 -d 10.42.0.0/24"; do /usr/sbin/iptables -t mangle -C FORWARD $d -j DROP 2>/dev/null || /usr/sbin/iptables -t mangle -I FORWARD 1 $d -j DROP; done'
+ExecStop=/bin/sh -c 'for d in "-s 10.42.0.0/24 -o eth0" "-i eth0 -d 10.42.0.0/24"; do /usr/sbin/iptables -t mangle -D FORWARD $d -j DROP 2>/dev/null || true; done'
+
+[Install]
+WantedBy=multi-user.target

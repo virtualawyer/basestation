@@ -1,0 +1,5 @@
+# Everything in keys/ is secret except these two files.
+*
+!.gitignore
+!README.md
+!pi-secrets.env.example

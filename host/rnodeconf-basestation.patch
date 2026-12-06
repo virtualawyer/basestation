@@ -1,0 +1,570 @@
+--- a/RNS/Utilities/rnodeconf.py
++++ b/host/rnodeconf_basestation.py
+@@ -29,6 +29,10 @@
+ # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ # SOFTWARE.
++
++# MODIFIED by BaseStation contributors (2026): a changed copy of RNS/Utilities/rnodeconf.py from rns 1.5.4, extended with
++# the --basestation-* options for the BaseStation firmware. Diff: rnodeconf-basestation.patch.
++# It stays under the Reticulum License above (full text: LICENSE-Reticulum in this folder).
+ 
+ from time import sleep
+ import argparse
+@@ -108,6 +112,18 @@
+     CMD_MCU         = 0x49
+     CMD_FW_VERSION  = 0x50
+     CMD_CFG_READ    = 0x6D
++    # BaseStation extension (only answered by BASESTATION firmware builds)
++    CMD_BASESTATION_MODE     = 0xA0
++    CMD_BASESTATION_BEACON   = 0xA1
++    CMD_BASESTATION_INTERVAL = 0xA2
++    CMD_BASESTATION_STATUS   = 0xA3
++    CMD_BASESTATION_KEY      = 0xA4
++    CMD_BASESTATION_DIAG     = 0xA5
++    CMD_BASESTATION_NODEID   = 0xA6
++    CMD_BASESTATION_PLAIN    = 0xA7
++    CMD_BASESTATION_DEST     = 0xA8
++    CMD_BASESTATION_PAGE     = 0xA9
++    BASESTATION_REPLIES      = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9)
+     CMD_ROM_READ    = 0x51
+     CMD_ROM_WRITE   = 0x52
+     CMD_ROM_WIPE    = 0x59
+@@ -254,6 +270,15 @@
+     ADDR_CONF_DIA  = 0xB9
+     ADDR_CONF_WIFI = 0xBA
+     ADDR_CONF_WCHN = 0xBB
++    ADDR_CONF_BASESTATION = 0xBC
++    ADDR_CONF_NBCN  = 0xBD
++    ADDR_CONF_NINT  = 0xBE
++    ADDR_CONF_NID   = 0xC0
++    ADDR_CONF_NKST  = 0xC2
++    ADDR_CONF_NPLN  = 0xC3
++    ADDR_CONF_NPGI  = 0xC4
++    ADDR_CONF_NKEY  = 0x80
++    BASESTATION_ENABLE_BYTE = 0x73
+     ADDR_CONF_SSID = 0x00
+     ADDR_CONF_PSK  = 0x21
+     ADDR_CONF_IP   = 0x42
+@@ -447,6 +472,17 @@
+         self.conf_frequency = None
+         self.conf_bandwidth = None
+ 
++        self.basestation_status = None
++        self.basestation_mode_reply = None
++        self.basestation_beacon_reply = None
++        self.basestation_interval_reply = None
++        self.basestation_diag = None
++        self.basestation_key_reply = None
++        self.basestation_nodeid_reply = None
++        self.basestation_plain_reply = None
++        self.basestation_dest_reply = None
++        self.basestation_page_reply = None
++
+     def disconnect(self):
+         self.leave()
+         self.serial.close()
+@@ -477,6 +513,20 @@
+                         command_buffer = b""
+                     elif (in_frame and byte == KISS.FEND and command == KISS.CMD_CFG_READ):
+                         self.cfg_sector = data_buffer
++                        in_frame = False
++                        data_buffer = b""
++                        command_buffer = b""
++                    elif (in_frame and byte == KISS.FEND and command in KISS.BASESTATION_REPLIES):
++                        if   command == KISS.CMD_BASESTATION_STATUS:   self.basestation_status = data_buffer
++                        elif command == KISS.CMD_BASESTATION_MODE:     self.basestation_mode_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_BEACON:   self.basestation_beacon_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_INTERVAL: self.basestation_interval_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_DIAG:     self.basestation_diag = data_buffer
++                        elif command == KISS.CMD_BASESTATION_KEY:      self.basestation_key_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_NODEID:   self.basestation_nodeid_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_PLAIN:    self.basestation_plain_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_DEST:     self.basestation_dest_reply = data_buffer
++                        elif command == KISS.CMD_BASESTATION_PAGE:     self.basestation_page_reply = data_buffer
+                         in_frame = False
+                         data_buffer = b""
+                         command_buffer = b""
+@@ -500,6 +550,17 @@
+                                     escape = False
+                                 data_buffer = data_buffer+bytes([byte])
+                         elif (command == KISS.CMD_CFG_READ):
++                            if (byte == KISS.FESC):
++                                escape = True
++                            else:
++                                if (escape):
++                                    if (byte == KISS.TFEND):
++                                        byte = KISS.FEND
++                                    if (byte == KISS.TFESC):
++                                        byte = KISS.FESC
++                                    escape = False
++                                data_buffer = data_buffer+bytes([byte])
++                        elif (command in KISS.BASESTATION_REPLIES):
+                             if (byte == KISS.FESC):
+                                 escape = True
+                             else:
+@@ -763,6 +824,155 @@
+         if written != len(kiss_command):
+             raise IOError("An IO error occurred while sending interference avoidance configuration command to device")
+ 
++    # ------------------------------------------------------------------
++    # BaseStation extension
++    # ------------------------------------------------------------------
++    def _basestation_send(self, cmd, payload):
++        kiss_command = bytes([KISS.FEND, cmd]) + KISS.escape(payload) + bytes([KISS.FEND])
++        written = self.serial.write(kiss_command)
++        if written != len(kiss_command):
++            raise IOError("An IO error occurred while sending BaseStation command to device")
++
++    def _basestation_wait(self, attr, timeout=2.0):
++        setattr(self, attr, None)
++        start = time.time()
++        while getattr(self, attr) == None and time.time() < start + timeout:
++            sleep(0.05)
++        return getattr(self, attr)
++
++    def set_basestation_mode(self, enabled):
++        # Device resets after saving, so no reply is expected
++        self._basestation_send(KISS.CMD_BASESTATION_MODE, bytes([0x01 if enabled else 0x00]))
++
++    def get_basestation_mode(self):
++        self.basestation_mode_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_MODE, bytes([0xFF]))
++        r = self._basestation_wait("basestation_mode_reply")
++        return None if r == None or len(r) < 1 else (r[0] == 0x01)
++
++    def set_basestation_beacon(self, enabled):
++        self.basestation_beacon_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_BEACON, bytes([0x01 if enabled else 0x00]))
++        r = self._basestation_wait("basestation_beacon_reply")
++        return None if r == None or len(r) < 1 else (r[0] == 0x01)
++
++    def set_basestation_interval(self, seconds):
++        seconds = int(seconds)
++        if seconds < 10 or seconds > 3600:
++            raise ValueError("BaseStation beacon interval must be 10-3600 seconds")
++        self.basestation_interval_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_INTERVAL, seconds.to_bytes(2, "big"))
++        r = self._basestation_wait("basestation_interval_reply")
++        return None if r == None or len(r) < 2 else int.from_bytes(r[:2], "big")
++
++    def get_basestation_status(self):
++        self.basestation_status = None
++        self._basestation_send(KISS.CMD_BASESTATION_STATUS, bytes([0x00]))
++        r = self._basestation_wait("basestation_status")
++        if r == None or len(r) < 66:
++            return None
++        f = struct.unpack(">BBBBiiiHHIHHHHIIIBHHbHHHIIBB", r[:66])
++        gnss_states = {0: "off", 1: "probing", 2: "present", 3: "absent", 4: "standby"}
++        fix_names   = {0: "none", 2: "2D", 3: "3D"}
++        skips       = {0: "none", 1: "radio off", 2: "no fix", 3: "no key", 4: "queue full"}
++        return {
++            "enabled":      bool(f[0] & 0x01),
++            "beacon":       bool(f[0] & 0x02),
++            "gnss_present": bool(f[0] & 0x04),
++            "fix_valid":    bool(f[0] & 0x08),
++            "l76k":         bool(f[0] & 0x10),
++            "key_present":  bool(f[0] & 0x20),
++            "plain_allowed":bool(f[0] & 0x40),
++            "peer_seen":    bool(f[0] & 0x80),
++            "gnss_state":   gnss_states.get(f[1], str(f[1])),
++            "fix":          fix_names.get(f[2], str(f[2])),
++            "sats":         f[3],
++            "lat":          f[4] / 1e7,
++            "lon":          f[5] / 1e7,
++            "alt_m":        f[6] / 100.0,
++            "speed_kmh":    f[7] * 0.036,
++            "course":       f[8] / 100.0,
++            "utc":          f[9],
++            "hdop":         f[10] / 10.0,
++            "fix_age_s":    None if f[11] == 0xFFFF else f[11],
++            "interval_s":   f[12],
++            "node_id":      f[13],
++            "nmea_count":   f[14],
++            "beacons_sent": f[15],
++            "beacons_skipped": f[16],
++            "last_skip":    skips.get(f[17], str(f[17])),
++            "peer_node_id": None if f[18] == 0xFFFF else f[18],
++            "peer_age_s":   None if f[19] == 0xFFFF else f[19],
++            "peer_rssi":    f[20],
++            "peers_rx":     f[21],
++            "peers_bad":    f[22],
++            "seq":          f[23],
++            "uart_bytes":   f[24],
++            "gnss_baud":    f[25],
++            "pincfg":       f[26],
++            "probe_combo":  f[27],
++        }
++
++    def set_basestation_key(self, key_bytes, dest_hash=None):
++        """Store the 64-byte key, then the 16-byte GROUP destination hash that
++        belongs to it (computed by basestation_codec.group_dest_hash). All-zero key
++        clears both. Returns the device's final 'key present' answer."""
++        if len(key_bytes) != 64:
++            raise ValueError("BaseStation beacon key must be exactly 64 bytes")
++        self.basestation_key_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_KEY, key_bytes)
++        r = self._basestation_wait("basestation_key_reply", timeout=4.0)
++        if r == None: return None
++        if dest_hash == None: return (r[0] == 0x01)
++        if len(dest_hash) != 16:
++            raise ValueError("destination hash must be 16 bytes")
++        self.basestation_dest_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_DEST, dest_hash)
++        r = self._basestation_wait("basestation_dest_reply", timeout=4.0)
++        return None if r == None or len(r) < 1 else (r[0] == 0x01)
++
++    def set_basestation_node_id(self, node_id):
++        self.basestation_nodeid_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_NODEID, int(node_id).to_bytes(2, "big"))
++        r = self._basestation_wait("basestation_nodeid_reply")
++        return None if r == None or len(r) < 2 else int.from_bytes(r[:2], "big")
++
++    def set_basestation_plain(self, enabled):
++        self.basestation_plain_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_PLAIN, bytes([0x01 if enabled else 0x00]))
++        r = self._basestation_wait("basestation_plain_reply")
++        return None if r == None or len(r) < 1 else (r[0] == 0x01)
++
++    def set_basestation_page_interval(self, seconds):
++        seconds = int(seconds)
++        if seconds < 1 or seconds > 60:
++            raise ValueError("OLED page interval must be 1-60 seconds")
++        self.basestation_page_reply = None
++        self._basestation_send(KISS.CMD_BASESTATION_PAGE, bytes([seconds]))
++        r = self._basestation_wait("basestation_page_reply")
++        return None if r == None or len(r) < 1 else r[0]
++
++    def get_basestation_diag(self):
++        self.basestation_diag = None
++        self._basestation_send(KISS.CMD_BASESTATION_DIAG, bytes([0x00]))
++        r = self._basestation_wait("basestation_diag", timeout=3.0)
++        if r == None or len(r) < 1 + 28 + 19:
++            return None
++        return {"mode": r[0], "payload": r[1:29], "packet": r[29:]}
++
++    def get_basestation_uart(self):
++        self.basestation_diag = None
++        self._basestation_send(KISS.CMD_BASESTATION_DIAG, bytes([0x01]))
++        r = self._basestation_wait("basestation_diag", timeout=3.0)
++        if r == None or len(r) < 4 or r[0] != 0x01:
++            return None
++        n = r[1]; events = []
++        p = 2
++        for i in range(n):
++            events.append((r[p], r[p+1], int.from_bytes(r[p+2:p+4], "big"))); p += 4
++        ring_len = int.from_bytes(r[p:p+2], "big"); p += 2
++        return {"events": events, "ring": r[p:p+ring_len]}
++
+     def set_neopixel_intensity(self, intensity):
+         data = bytes([intensity & 0xFF])
+         kiss_command = bytes([KISS.FEND])+bytes([KISS.CMD_NP_INT])+data+bytes([KISS.FEND])
+@@ -1216,9 +1426,13 @@
+ 
+ 
+     def device_probe(self):
++        # Opening the port resets ESP32-S3 boards over USB; a BaseStation build can take
++        # longer than the stock 2.5 s to boot (GNSS probe), so keep asking for up to ~8 s.
+         sleep(2.5)
+-        self.detect()
+-        sleep(0.75)
++        for attempt in range(8):
++            self.detect()
++            sleep(0.75)
++            if self.detected == True: break
+         if self.detected == True:
+             RNS.log("Device connected")
+             RNS.log("Current firmware version: "+self.version)
+@@ -1417,6 +1631,17 @@
+ 
+ def rnode_open_serial(port):
+     import serial
++    if os.environ.get("RNODE_LINES_LOW") == "1":
++        # Some ESP32-S3 boards on macOS stay unresponsive when the port opens with DTR/RTS
++        # asserted; opening with both lines low leaves the running firmware alone.
++        s = serial.Serial()
++        s.port, s.baudrate, s.bytesize, s.parity, s.stopbits = port, rnode_baudrate, 8, serial.PARITY_NONE, 1
++        s.xonxoff = s.rtscts = s.dsrdtr = False
++        s.timeout, s.inter_byte_timeout, s.write_timeout = 0, None, None
++        s.dtr = False
++        s.rts = False
++        s.open()
++        return s
+     return serial.Serial(
+         port = port,
+         baudrate = rnode_baudrate,
+@@ -1501,8 +1726,8 @@
+         parser.add_argument("--ssid", action="store", metavar="ssid", default=None, help="Set WiFi SSID (NONE to delete)")
+         parser.add_argument("--psk", action="store", metavar="psk", default=None, help="Set WiFi PSK (NONE to delete)")
+         parser.add_argument("--show-psk", action="store_true", default=False, help="Display stored WiFi PSK")
+-        parser.add_argument("--ip", action="store", metavar="ip", default=None, help="Set static WiFi IP address (NONE for DHCP)")
+-        parser.add_argument("--nm", action="store", metavar="nm", default=None, help="Set static WiFi network mask (NONE for DHCP)")
++        parser.add_argument("--ip", action="store", metavar="ip", default=None, help="Set static WiFi IP address: the station address, or the access point address in AP mode on BaseStation firmware (NONE for DHCP / 10.0.0.1)")
++        parser.add_argument("--nm", action="store", metavar="nm", default=None, help="Set static WiFi network mask, also used in AP mode on BaseStation firmware (NONE for DHCP / 255.255.255.0)")
+ 
+         parser.add_argument("-D", "--display", action="store", metavar="i", type=int, default=None, help="Set display intensity (0-255)")
+         parser.add_argument("-t", "--timeout", action="store", metavar="s", type=int, default=None, help="Set display timeout in seconds, 0 to disable")
+@@ -1520,6 +1745,19 @@
+ 
+         parser.add_argument("-x", "--ia-enable", action="store_true", help="Enable interference avoidance")
+         parser.add_argument("-X", "--ia-disable", action="store_true", help="Disable interference avoidance")
++
++        parser.add_argument("--basestation-gps", action="store", metavar="on|off", default=None, help="BaseStation: enable or disable GNSS mode (device resets)")
++        parser.add_argument("--basestation-beacon", action="store", metavar="on|off", default=None, help="BaseStation: enable or disable GPS beaconing")
++        parser.add_argument("--basestation-interval", action="store", metavar="s", type=int, default=None, help="BaseStation: beacon interval in seconds (10-3600)")
++        parser.add_argument("--basestation-status", action="store_true", help="BaseStation: show live GNSS status from the device")
++        parser.add_argument("--basestation-key", action="store", metavar="hex|file", default=None, help="BaseStation: store the 64-byte beacon group key (128 hex chars, or a file)")
++        parser.add_argument("--basestation-key-clear", action="store_true", help="BaseStation: erase the stored beacon key")
++        parser.add_argument("--basestation-gen-key", action="store", metavar="file", default=None, help="BaseStation: generate a new 64-byte beacon key into file and exit (no device needed)")
++        parser.add_argument("--basestation-node-id", action="store", metavar="id", default=None, help="BaseStation: node id 0-65534 (decimal or 0xhex), 'auto' = derive from device hash")
++        parser.add_argument("--basestation-plain", action="store", metavar="on|off", default=None, help="BaseStation: allow UNENCRYPTED beacons when no key is stored (diagnostics only)")
++        parser.add_argument("--basestation-diag", action="store_true", help="BaseStation: print an encoded beacon packet without transmitting it (decrypts it if --basestation-key is given)")
++        parser.add_argument("--basestation-uart", action="store_true", help="BaseStation: dump the GNSS event log and the last raw UART bytes (debugging)")
++        parser.add_argument("--basestation-page-interval", action="store", metavar="s", type=int, default=None, help="BaseStation: OLED page rotation interval in seconds (1-60, default 4) while BaseStation is on")
+ 
+         parser.add_argument("-c", "--config", action="store_true", help="Print device configuration")
+ 
+@@ -1567,6 +1805,17 @@
+             shutil.rmtree(UPD_DIR)
+             RNS.log("Done")
+             graceful_exit(0)
++
++        if args.basestation_gen_key != None:
++            from RNS.Cryptography import Token
++            key = Token.generate_key()
++            with open(args.basestation_gen_key, "w") as kf:
++                kf.write(key.hex()+"\n")
++            try: os.chmod(args.basestation_gen_key, 0o600)
++            except Exception: pass
++            RNS.log("Generated a new BaseStation beacon key in "+args.basestation_gen_key)
++            RNS.log("Store it on every beaconing RNode with --basestation-key "+args.basestation_gen_key+" and give the same file to basestation_receiver.py")
++            if args.port == None: graceful_exit()
+ 
+         if args.fw_version != None:
+             selected_version = args.fw_version
+@@ -3755,7 +4004,9 @@
+                     if len(nm_bytes) == 4: ec_nm = f"{int(nm_bytes[0])}.{int(nm_bytes[1])}.{int(nm_bytes[2])}.{int(nm_bytes[3])}"
+                     if ec_nm == "255.255.255.255" or ec_nm == "0.0.0.0": ec_nm = None
+ 
+-                    if ec_wifi == 0x02:
++                    if ec_wifi == 0x02 and not (ec_ip and ec_nm):
++                        # Stock firmware always runs its AP at 10.0.0.1/24; BaseStation firmware
++                        # uses the stored address when one is set.
+                         ec_ip = "10.0.0.1"
+                         ec_nm = "255.255.255.0"
+ 
+@@ -3781,6 +4032,23 @@
+                     if ec_ip and ec_nm: print(f"    Network Mask         : {ec_nm}")
+                 if ec_dia == 0x00:      print(f"  Interference avoidance : Enabled")
+                 else:                   print(f"  Interference avoidance : Disabled")
++                ec_basestation = rnode.eeprom[ROM.ADDR_CONF_BASESTATION]
++                ec_nbcn  = rnode.eeprom[ROM.ADDR_CONF_NBCN]
++                ec_nint  = rnode.eeprom[ROM.ADDR_CONF_NINT] << 8 | rnode.eeprom[ROM.ADDR_CONF_NINT+1]
++                ec_nid   = rnode.eeprom[ROM.ADDR_CONF_NID]  << 8 | rnode.eeprom[ROM.ADDR_CONF_NID+1]
++                ec_nkst  = rnode.eeprom[ROM.ADDR_CONF_NKST]
++                if ec_nint == 0xFFFF or ec_nint < 10 or ec_nint > 3600: ec_nint = 60
++                if ec_basestation == ROM.BASESTATION_ENABLE_BYTE:
++                    print(f"  BaseStation GNSS mode   : Enabled")
++                    print(f"    GPS beaconing        : {'Enabled' if ec_nbcn == ROM.BASESTATION_ENABLE_BYTE else 'Disabled'}")
++                    print(f"    Beacon interval      : {ec_nint}s")
++                    print(f"    Node ID              : {'Auto' if ec_nid == 0xFFFF else f'{ec_nid:#06x}'}")
++                    print(f"    Beacon key           : {'Set' if ec_nkst == ROM.BASESTATION_ENABLE_BYTE else 'Not set'}")
++                    print(f"    Unencrypted allowed  : {'Yes (diagnostics only)' if rnode.eeprom[ROM.ADDR_CONF_NPLN] == ROM.BASESTATION_ENABLE_BYTE else 'No'}")
++                    ec_npgi = rnode.eeprom[ROM.ADDR_CONF_NPGI]
++                    print(f"    OLED page interval   : {ec_npgi if 1 <= ec_npgi <= 60 else 4}s")
++                else:
++                    print(f"  BaseStation GNSS mode   : Disabled")
+                 print(    f"  Display brightness     : {ec_dint}")
+                 if ec_dadr == 0xFF:     print(f"  Display address        : Default")
+                 else:                   print(f"  Display address        : {RNS.hexrep(ec_dadr, delimit=False)}")
+@@ -3864,6 +4132,181 @@
+                 if args.ia_disable:
+                     RNS.log("Disabling interference avoidance")
+                     rnode.set_disable_interference_avoidance(True)
++
++            def _basestation_onoff(v, what):
++                v = str(v).strip().lower()
++                if v in ("on", "1", "yes", "true", "enable", "enabled"): return True
++                if v in ("off", "0", "no", "false", "disable", "disabled"): return False
++                RNS.log(f"Invalid value \"{v}\" for {what}, use on or off")
++                graceful_exit(1)
++
++            if args.basestation_gps != None:
++                en = _basestation_onoff(args.basestation_gps, "--basestation-gps")
++                RNS.log(("Enabling" if en else "Disabling")+" BaseStation GNSS mode, the device will reset")
++                rnode.set_basestation_mode(en)
++                sleep(0.5)
++                graceful_exit()
++
++            if args.basestation_beacon != None:
++                en = _basestation_onoff(args.basestation_beacon, "--basestation-beacon")
++                RNS.log(("Enabling" if en else "Disabling")+" BaseStation GPS beaconing")
++                r = rnode.set_basestation_beacon(en)
++                if r == None:
++                    RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:
++                    RNS.log("Beaconing is now "+("enabled" if r else "disabled"))
++
++            if args.basestation_interval != None:
++                RNS.log("Setting BaseStation beacon interval to "+str(args.basestation_interval)+" seconds")
++                try:
++                    r = rnode.set_basestation_interval(args.basestation_interval)
++                except ValueError as e:
++                    RNS.log(str(e)); graceful_exit(1)
++                if r == None:
++                    RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:
++                    RNS.log("Beacon interval is now "+str(r)+" seconds")
++
++            if args.basestation_page_interval != None:
++                try:
++                    r = rnode.set_basestation_page_interval(args.basestation_page_interval)
++                except ValueError as e:
++                    RNS.log(str(e)); graceful_exit(1)
++                if r == None: RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:         RNS.log("OLED page interval is now "+str(r)+" seconds")
++
++            if args.basestation_status:
++                st = rnode.get_basestation_status()
++                if st == None:
++                    RNS.log("No BaseStation status reply from device. Is a BaseStation firmware build installed?")
++                else:
++                    print("\nBaseStation status:")
++                    print(f"  Mode                   : {'Enabled' if st['enabled'] else 'Disabled'}")
++                    print(f"  Beaconing              : {'Enabled' if st['beacon'] else 'Disabled'} ({st['interval_s']} s)")
++                    print(f"  Node ID                : {st['node_id']:#06x}")
++                    print(f"  GNSS module            : {st['gnss_state']}"+(" (L76K)" if st['l76k'] else ""))
++                    pc = st['pincfg']
++                    print(f"  GNSS UART              : {st['uart_bytes']} raw bytes, {st['gnss_baud']} baud, pins {'RX38/TX39 (swapped)' if pc & 1 else 'RX39/TX38 (default)'}, WAKE {'active-LOW' if pc & 2 else 'HIGH=awake'}, EN {'active-HIGH' if pc & 4 else 'active-LOW'} (combo {st['probe_combo']})")
++                    print(f"  NMEA sentences         : {st['nmea_count']}")
++                    print(f"  Fix                    : {st['fix']}"+("" if st['fix_valid'] else " (not usable)"))
++                    print(f"  Satellites / HDOP      : {st['sats']} / {st['hdop']}")
++                    if st['fix_valid']:
++                        print(f"  Position               : {st['lat']:.6f}, {st['lon']:.6f}")
++                        print(f"  Altitude               : {st['alt_m']:.1f} m")
++                        print(f"  Speed / course         : {st['speed_kmh']:.1f} km/h / {st['course']:.0f} deg")
++                    if st['fix_age_s'] != None:
++                        print(f"  Fix age                : {st['fix_age_s']} s")
++                    if st['utc']:
++                        print(f"  UTC                    : {datetime.datetime.utcfromtimestamp(st['utc']).isoformat()}Z")
++                    print(f"  Beacon key             : {'Present' if st['key_present'] else 'Not set'}"+(" (unencrypted beacons ALLOWED)" if st['plain_allowed'] else ""))
++                    print(f"  Beacons sent / skipped : {st['beacons_sent']} / {st['beacons_skipped']} (last skip: {st['last_skip']}, seq {st['seq']})")
++                    if st['peer_node_id'] != None:
++                        print(f"  Last peer beacon       : node {st['peer_node_id']:#06x}, {st['peer_age_s']} s ago, RSSI {st['peer_rssi']} dBm ({st['peers_rx']} decoded, {st['peers_bad']} rejected)")
++                    else:
++                        print(f"  Last peer beacon       : none ({st['peers_bad']} rejected)")
++                    print("")
++
++            def _basestation_load_key(arg):
++                v = arg.strip()
++                if os.path.isfile(v):
++                    with open(v, "rb") as kf: raw = kf.read()
++                    try:
++                        txt = raw.decode("ascii").strip()
++                        if len(txt) == 128: return bytes.fromhex(txt)
++                    except Exception: pass
++                    if len(raw) == 64: return raw
++                    RNS.log("Key file must contain 128 hex characters or 64 raw bytes"); graceful_exit(1)
++                if len(v) == 128: return bytes.fromhex(v)
++                RNS.log("Key must be 128 hex characters or a path to a key file"); graceful_exit(1)
++
++            if args.basestation_key != None and not args.basestation_diag:
++                key = _basestation_load_key(args.basestation_key)
++                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++                try:
++                    import basestation_codec as nc
++                except Exception as e:
++                    RNS.log("basestation_codec.py must sit next to this script: "+str(e)); graceful_exit(1)
++                dest = nc.group_dest_hash(key)
++                RNS.log("Storing BaseStation beacon key on device (GROUP destination "+RNS.prettyhexrep(dest)+")")
++                r = rnode.set_basestation_key(key, dest)
++                if r == None: RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                elif r:       RNS.log("Beacon key stored, beacons will be encrypted")
++                else:         RNS.log("Device reports no key present after write")
++
++            if args.basestation_key_clear:
++                RNS.log("Erasing BaseStation beacon key")
++                r = rnode.set_basestation_key(bytes(64))
++                if r == None: RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:         RNS.log("Beacon key "+("still present" if r else "erased"))
++
++            if args.basestation_node_id != None:
++                v = args.basestation_node_id.strip().lower()
++                if v == "auto": nid = 0xFFFF
++                else:
++                    try: nid = int(v, 16) if v.startswith("0x") else int(v)
++                    except ValueError: RNS.log("Invalid node id"); graceful_exit(1)
++                    if nid < 0 or nid > 0xFFFE: RNS.log("Node id must be 0-65534 or auto"); graceful_exit(1)
++                r = rnode.set_basestation_node_id(nid)
++                if r == None: RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:         RNS.log(f"Effective BaseStation node id is now {r:#06x}")
++
++            if args.basestation_plain != None:
++                en = _basestation_onoff(args.basestation_plain, "--basestation-plain")
++                if en: RNS.log("WARNING: allowing unencrypted beacons. Positions will be readable by anyone in range.")
++                r = rnode.set_basestation_plain(en)
++                if r == None: RNS.log("No reply from device. Is a BaseStation firmware build installed?")
++                else:         RNS.log("Unencrypted beacons are now "+("allowed" if r else "blocked"))
++
++            if args.basestation_diag:
++                d = rnode.get_basestation_diag()
++                if d == None:
++                    RNS.log("No diagnostic reply from device. Is a BaseStation firmware build installed?")
++                else:
++                    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++                    try:
++                        import basestation_codec as nc
++                    except Exception as e:
++                        RNS.log("basestation_codec.py must sit next to this script: "+str(e)); graceful_exit(1)
++                    modes = {1: "GROUP (encrypted)", 2: "PLAIN (unencrypted)", 0xFE: "no key stored and plain mode off (shown as PLAIN, would NOT be transmitted)"}
++                    b = nc.Beacon.unpack(d["payload"])
++                    print("\nBaseStation diagnostic beacon (not transmitted):")
++                    print(f"  Mode                   : {modes.get(d['mode'], hex(d['mode']))}")
++                    print(f"  Payload ({len(d['payload'])} bytes)     : {d['payload'].hex()}")
++                    print(f"  Decoded                : {b}")
++                    print(f"  Packet ({len(d['packet'])} bytes)      : {d['packet'].hex()}")
++                    diag_key = _basestation_load_key(args.basestation_key) if args.basestation_key != None else None
++                    kind = nc.packet_kind(d["packet"], diag_key)
++                    if kind == 0 and nc.packet_kind(d["packet"], None) == 0 and (d["packet"][0] & 0x7F) == nc.FLAGS_GROUP:
++                        kind_note = " (GROUP; pass --basestation-key <file> to match the destination)"
++                    else:
++                        kind_note = ""
++                    print(f"  Reticulum header       : flags {d['packet'][0]:#04x} hops {d['packet'][1]} dest {d['packet'][2:18].hex()} ctx {d['packet'][18]:#04x} -> "+({1: "GROUP", 2: "PLAIN"}.get(kind, "NOT RECOGNISED"))+kind_note)
++                    if kind == 1:
++                        if args.basestation_key != None:
++                            try:
++                                k, b2 = nc.parse_packet(d["packet"], key=diag_key)
++                                print(f"  Host-side decrypt      : OK, {'identical' if b2.pack() == d['payload'] else 'MISMATCH'} to the device payload")
++                            except Exception as e:
++                                print(f"  Host-side decrypt      : FAILED ({e})")
++                        else:
++                            print("  Host-side decrypt      : skipped (pass --basestation-key <file> to verify)")
++                    print("")
++
++            if args.basestation_uart:
++                u = rnode.get_basestation_uart()
++                if u == None:
++                    RNS.log("No UART dump reply from device. Is a BaseStation firmware build installed?")
++                else:
++                    names = {1: "combo applied", 2: "PCAS06 probe sent", 3: "first NMEA (combo)", 4: "PRESENT", 5: "PCAS03/02 configured",
++                             6: "SILENT (s since last)", 7: "ABSENT (misses)", 8: "L76K identified", 9: "STANDBY", 10: "WAKE"}
++                    print("\nBaseStation GNSS event log (t = seconds since boot):")
++                    for code, arg, t in u["events"]:
++                        print(f"  t={t:5d}  {names.get(code, hex(code))} {arg}")
++                    print(f"\nLast {len(u['ring'])} raw UART bytes:")
++                    txt = u["ring"].decode("ascii", errors="replace").replace("\r", "")
++                    for line in txt.split("\n"):
++                        if line: print("  " + line)
++                    print("")
+ 
+             if isinstance(args.np, int):
+                 di = args.np
+@@ -4465,7 +4908,7 @@
+                         print("Bandwidth in Hz:\t", end="")
+                         rnode.bandwidth = int(input())
+ 
+-                    if args.txp != None and (args.txp >= 0 and args.txp <= 17):
++                    if args.txp != None and (args.txp >= 0 and args.txp <= 30):   # BaseStation: PA boards go above 17 dBm, no interactive prompt needed
+                         rnode.txpower = args.txp
+                     else:
+                         print("TX Power in dBm:\t", end="")

@@ -1,0 +1,8 @@
+#!/bin/sh
+# NetworkManager dispatcher: when eth0 changes, check the admin Wi-Fi now instead of waiting
+# for the 30 s timer (basestation-admin-wifi needs two checks in a row before it switches).
+[ "$1" = eth0 ] || exit 0
+case "$2" in
+  up|down|dhcp4-change|connectivity-change) systemctl start --no-block basestation-admin-auto.service ;;
+esac
+exit 0

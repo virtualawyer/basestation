@@ -1,0 +1,16 @@
+# netplan v2, applied by cloud-init on first boot. Ethernet is required so the provisioning
+# step (apt + PyPI) has a network. For Wi-Fi, uncomment the wifis block and fill it in.
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: true
+      optional: false
+#  wifis:
+#    wlan0:
+#      dhcp4: true
+#      optional: true
+#      regulatory-domain: US          # your two-letter country code
+#      access-points:
+#        "YOUR-SSID":
+#          password: "YOUR-PASSWORD"

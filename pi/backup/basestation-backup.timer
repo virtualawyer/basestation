@@ -1,0 +1,10 @@
+[Unit]
+Description=BaseStation: weekly encrypted backup (Sunday 03:30, or at the next boot if missed)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

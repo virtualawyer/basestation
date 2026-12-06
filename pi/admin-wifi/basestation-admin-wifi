@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Switch the Pi's own Wi-Fi (wlan0) between "client of the house Wi-Fi" and "BaseStation-Admin",
+# the access point for trusted nodes only (10.42.0.1/24, never routed to eth0; see
+# basestation-admin-guard.service). The wired link (eth0, to the HaLow router) is never touched.
+#
+# Modes (kept in /etc/basestation/admin-wifi.mode):
+#   auto    the default. Checked every 30 s by basestation-admin-auto.timer (and right away when
+#           eth0 changes):
+#           - eth0 reaches the internet (HaLow router + Starlink): admin AP.
+#           - otherwise the house Wi-Fi client, as long as the Pi has an address there and the router
+#             answers (an internet outage beyond the router does not count: home can still reach it).
+#           - house Wi-Fi unreachable for about 2.5 min and no internet on eth0: admin AP (rescue), so
+#             someone nearby can always get in at 10.42.0.1. Every 10 min it tries the house Wi-Fi again, but never while anyone is
+#             connected to the AP.
+#           Switches need two (eth0) or three (house Wi-Fi) checks in a row, so a blip does not flap.
+#   ap      always the admin AP          client  always the house Wi-Fi client
+#
+#   sudo basestation-admin-wifi mode auto|ap|client
+#   sudo basestation-admin-wifi on [minutes]   AP now, back to the previous mode after <minutes>
+#                                              (default 10) unless confirmed
+#   sudo basestation-admin-wifi confirm        keep it (cancels the automatic undo)
+#   sudo basestation-admin-wifi off            same as: mode client
+#   sudo basestation-admin-wifi auto           one auto check (the timer runs this)
+#   basestation-admin-wifi status
+#
+# CLIENT is the house Wi-Fi profile (NetworkManager connection name) to fall back to: $CLIENT, else
+# the name in /etc/basestation/admin-wifi.client, else the first saved Wi-Fi profile that is not the AP.
+set -euo pipefail
+AP=${AP:-BaseStation-Admin}
+CLIENT=${CLIENT:-$(cat /etc/basestation/admin-wifi.client 2>/dev/null || true)}
+[ -n "$CLIENT" ] || CLIENT=$(nmcli -t -f NAME,TYPE con show 2>/dev/null | awk -F: -v ap="$AP" '$2=="802-11-wireless" && $1!=ap {print $1; exit}' || true)
+CLIENT=${CLIENT:-house-wifi}
+UNDO=basestation-admin-undo
+MODE_FILE=${MODE_FILE:-/etc/basestation/admin-wifi.mode}
+STATE=${STATE:-/run/basestation/admin-auto.state}
+NEED=${NEED:-2}                        # eth0 checks in a row before switching
+WIFI_NEED=${WIFI_NEED:-5}              # failed house Wi-Fi checks (about 2.5 min) before the rescue AP
+RETRY=${RETRY:-600}                    # seconds between house Wi-Fi retries from the rescue AP
+APFAIL=${APFAIL:-/run/basestation/admin-ap-failed}
+AP_BACKOFF=${AP_BACKOFF:-1800}         # after the AP fails to start, wait this long before trying again
+PROBES=${PROBES:-"1.1.1.1 8.8.8.8 9.9.9.9"}
+
+need_root() { [ "${BS_TEST:-0}" = 1 ] || [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }; }
+say() { if [ -t 1 ] || [ "${BS_TEST:-0}" = 1 ]; then echo "$*"; fi; logger -t basestation-admin-wifi -- "$*" 2>/dev/null || true; }
+active() { nmcli -t -f NAME,DEVICE con show --active | awk -F: '$2=="wlan0"{print $1}'; }
+mode() { local m; m=$(cat "$MODE_FILE" 2>/dev/null || true); case $m in ap|client) echo "$m" ;; *) echo auto ;; esac; }
+set_mode() { mkdir -p "$(dirname "$MODE_FILE")"; echo "$1" > "$MODE_FILE"; }
+
+# eth0 counts as an uplink only with an address AND a reply from the internet through it.
+eth_uplink() {
+  [ -n "$(nmcli -g IP4.ADDRESS dev show eth0 2>/dev/null | head -1)" ] || return 1
+  local h
+  for h in $PROBES; do
+    ping -I eth0 -c 1 -W 3 "$h" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+wifi_uplink() {   # the house Wi-Fi client gives internet
+  local h
+  for h in $PROBES; do
+    ping -I wlan0 -c 1 -W 3 "$h" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+# The house Wi-Fi is useful while the Pi has an address on it and its router answers: people at
+# home can still reach the node even when the internet beyond the router is down.
+wifi_reachable() {
+  local gw
+  [ -n "$(nmcli -g IP4.ADDRESS dev show wlan0 2>/dev/null | head -1)" ] || return 1
+  gw=$(nmcli -g IP4.GATEWAY dev show wlan0 2>/dev/null | head -1)
+  if [ -n "$gw" ] && ping -I wlan0 -c 1 -W 3 "$gw" >/dev/null 2>&1; then return 0; fi
+  wifi_uplink
+}
+stations() {   # devices connected to the admin AP (iw; without it, live neighbours on wlan0)
+  if command -v iw >/dev/null 2>&1; then iw dev wlan0 station dump 2>/dev/null | grep -c '^Station' || true
+  else ip neigh show dev wlan0 2>/dev/null | grep -cE 'REACHABLE|STALE|DELAY|PROBE' || true; fi
+}
+now() { echo "${NOW:-$(date +%s)}"; }
+
+# If the AP will not start (radio, country or channel trouble), never leave wlan0 on nothing:
+# go back to the house Wi-Fi and do not try the AP again for AP_BACKOFF seconds.
+to_ap() {
+  [ "$(active)" = "$AP" ] && return 0
+  if nmcli con up "$AP" >/dev/null 2>&1; then
+    rm -f "$APFAIL"
+    say "wlan0: $AP up ($(nmcli -g IP4.ADDRESS dev show wlan0 | head -1))"
+    return 0
+  fi
+  mkdir -p "$(dirname "$APFAIL")"; now > "$APFAIL"
+  say "could not start $AP; back to $CLIENT, next AP try in $((AP_BACKOFF / 60)) min"
+  nmcli con up "$CLIENT" >/dev/null 2>&1 || say "could not join $CLIENT either; NetworkManager keeps trying"
+  return 1
+}
+ap_blocked() { local f; f=$(cat "$APFAIL" 2>/dev/null || echo 0); [ $(( $(now) - ${f:-0} )) -lt "$AP_BACKOFF" ]; }
+to_client() {
+  [ "$(active)" = "$CLIENT" ] && return 0
+  nmcli con down "$AP" >/dev/null 2>&1 || true
+  if nmcli con up "$CLIENT" >/dev/null 2>&1; then say "wlan0: back on $CLIENT"
+  else say "could not join $CLIENT right now; NetworkManager keeps trying"; fi
+}
+
+# Boot-time behaviour per mode: the AP only starts by itself when pinned to ap; in auto the
+# client comes up first and the timer moves to the AP once eth0 proves itself.
+autoconnect_for() {
+  if [ "$1" = ap ]; then
+    nmcli con modify "$CLIENT" connection.autoconnect no
+    nmcli con modify "$AP" connection.autoconnect yes
+  else
+    nmcli con modify "$AP" connection.autoconnect no
+    nmcli con modify "$CLIENT" connection.autoconnect yes
+  fi
+}
+
+apply() {   # make wlan0 match the mode now (auto: one hysteresis step)
+  local m; m=$(mode)
+  case $m in
+    ap) to_ap || true ;;
+    client) to_client ;;
+    auto)
+      local eok=0 ebad=0 wbad=0 last=0 cur t
+      read -r eok ebad wbad last < "$STATE" 2>/dev/null || true
+      eok=${eok:-0}; ebad=${ebad:-0}; wbad=${wbad:-0}; last=${last:-0}; t=$(now)
+      if eth_uplink; then eok=$((eok + 1)); ebad=0; else ebad=$((ebad + 1)); eok=0; fi
+      cur=$(active)
+      if [ "$eok" -ge "$NEED" ] && ! ap_blocked; then
+        to_ap || true; wbad=0
+      elif [ "$cur" = "$CLIENT" ]; then
+        if wifi_reachable; then wbad=0; else wbad=$((wbad + 1)); fi
+        if [ "$wbad" -ge "$WIFI_NEED" ]; then
+          if ! ap_blocked; then
+            say "$CLIENT unreachable (no address or router) and no internet on eth0: admin AP on so the node can be reached nearby"
+            to_ap || true
+          fi
+          last=$t; wbad=0
+        fi
+      elif [ "$cur" = "$AP" ]; then
+        if [ "$ebad" -ge "$NEED" ] && [ $((t - last)) -ge "$RETRY" ] && [ "$(stations)" -eq 0 ]; then
+          say "no uplink on eth0: trying $CLIENT for internet"
+          to_client; last=$t; wbad=0
+        fi
+      else   # wlan0 is on nothing (the house Wi-Fi did not come up)
+        wbad=$((wbad + 1))
+        if [ "$wbad" -ge "$WIFI_NEED" ]; then
+          if ap_blocked; then to_client; else to_ap || true; fi
+          last=$t; wbad=0
+        fi
+      fi
+      mkdir -p "$(dirname "$STATE")"; echo "$eok $ebad $wbad $last" > "$STATE"
+      ;;
+  esac
+}
+
+case "${1:-status}" in
+  mode)
+    need_root
+    case ${2:-} in auto|ap|client) ;; *) echo "usage: $0 mode auto|ap|client" >&2; exit 2 ;; esac
+    systemctl stop "$UNDO.timer" "$UNDO.service" 2>/dev/null || true
+    set_mode "$2"; autoconnect_for "$2"; rm -f "$STATE"
+    say "admin Wi-Fi mode: $2"
+    if [ "$2" = auto ]; then apply; apply; else apply; fi   # auto: two checks so it settles now
+    echo "wlan0: $(active || echo none)"
+    ;;
+  on)
+    need_root
+    minutes=${2:-10}; prev=$(mode)
+    if [ "$prev" = ap ]; then prev=auto; fi
+    # The undo is armed first, so even a hung switch below gets reverted.
+    systemctl stop "$UNDO.timer" "$UNDO.service" 2>/dev/null || true
+    systemd-run --quiet --unit="$UNDO" --on-active="${minutes}m" "$0" mode "$prev"
+    set_mode ap; autoconnect_for ap; to_ap || { set_mode "$prev"; autoconnect_for "$prev"; exit 1; }
+    echo "automatic undo to mode '$prev' in ${minutes} min unless: sudo $0 confirm"
+    ;;
+  confirm)
+    need_root
+    systemctl stop "$UNDO.timer" "$UNDO.service" 2>/dev/null || true
+    echo "kept: mode $(mode), $(active) on wlan0 (automatic undo cancelled)"
+    ;;
+  off) need_root; exec "$0" mode client ;;
+  auto) need_root; apply ;;
+  status)
+    echo "mode:  $(mode)"
+    echo "wlan0: $(active || echo none)"
+    echo "eth0:  $(nmcli -g IP4.ADDRESS dev show eth0 2>/dev/null | head -1)$(eth_uplink && echo ' (internet ok)' || echo ' (no internet through eth0)')"
+    if [ "$(active)" = "$CLIENT" ]; then echo "house Wi-Fi: $(wifi_reachable && echo 'router reachable' || echo 'router NOT reachable')$(wifi_uplink && echo ', internet ok' || echo ', no internet')"; fi
+    if [ "$(active)" = "$AP" ]; then echo "admin AP clients: $(stations)"; fi
+    systemctl list-timers "$UNDO.timer" --no-pager 2>/dev/null | sed -n 2p | grep -q . && echo "automatic undo pending" || true
+    ;;
+  *) echo "usage: $0 mode auto|ap|client | on [minutes] | confirm | off | auto | status" >&2; exit 2 ;;
+esac

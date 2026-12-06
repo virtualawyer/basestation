@@ -1,0 +1,11 @@
+[Unit]
+Description=BaseStation uplink window: fetch updates, ZIMs and maps while the internet is up
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/basestation/uplink/basestation_uplink.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5h

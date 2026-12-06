@@ -1,0 +1,3 @@
+# The bridge radio (Meshtastic or MeshCore firmware) by its USB serial, written by basestation-meshbridge.
+# BASESTATION_ROLE keeps 99-rnode.rules from also naming it /dev/rnode0 (both are Heltec V4, 303a:1001).
+SUBSYSTEM=="tty", ATTRS{serial}=="@SERIAL@", ENV{BASESTATION_ROLE}="meshbridge", SYMLINK+="meshradio0", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"

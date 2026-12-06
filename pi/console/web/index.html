@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4b5320">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>BaseStation Command Center</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <!-- Icon set: 2px rounded strokes on a 24-grid, drawn for this console. -->
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></symbol>
+  <symbol id="i-mesh" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M12 7.2V12m0 0l-5.3 4.2M12 12l5.3 4.2"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><path d="M12 13v8M8.5 21h7"/><circle cx="12" cy="10" r="2"/><path d="M7.8 5.8a6 6 0 0 0 0 8.4M16.2 5.8a6 6 0 0 1 0 8.4M4.9 3a10 10 0 0 0 0 14M19.1 3a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-wiki" viewBox="0 0 24 24"><path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H12v16H5.5A2.5 2.5 0 0 0 3 21z"/><path d="M21 5.5A2.5 2.5 0 0 0 18.5 3H12v16h6.5A2.5 2.5 0 0 1 21 21z"/><path d="M7 8h2M15 8h2M7 12h2M15 12h2"/></symbol>
+  <symbol id="i-books" viewBox="0 0 24 24"><path d="M4 4h4v16H4zM9 4h4v16H9z"/><path d="M14.5 5l3.8-1 4.1 15.4-3.8 1z"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 11h18"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.3a9.5 9.5 0 0 1 12.4 0M9.1 15.6a5 5 0 0 1 5.8 0"/><circle cx="12" cy="19" r="1.3" fill="currentColor"/></symbol>
+  <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></symbol>
+  <symbol id="i-gps" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></symbol>
+  <symbol id="i-storage" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-services" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h10M18 17h2"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.6 6.6a7.5 7.5 0 1 0 10.8 0"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5l1.8 2.4 2.9-.7.9 2.9 2.9.9-.7 2.9 2.4 1.8-2.4 1.8.7 2.9-2.9.9-.9 2.9-2.9-.7L12 21.5l-1.8-2.4-2.9.7-.9-2.9-2.9-.9.7-2.9L1.8 12l2.4-1.8-.7-2.9 2.9-.9.9-2.9 2.9.7z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></symbol>
+  <symbol id="i-messages" viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12h5"/></symbol>
+  <symbol id="i-weather" viewBox="0 0 24 24"><path d="M7 17a4 4 0 0 1-.6-7.95A6 6 0 0 1 17.9 9.5 3.75 3.75 0 0 1 17.5 17z"/><path d="M9 20l-1 2M13 20l-1 2M17 20l-1 2"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="4.5" rx="1.5"/><rect x="3" y="9.75" width="18" height="4.5" rx="1.5"/><rect x="3" y="16.5" width="18" height="4.5" rx="1.5"/><path d="M6.5 5.25h.01M6.5 12h.01M6.5 18.75h.01"/></symbol>
+  <symbol id="i-ethernet" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="10" rx="1.5"/><path d="M8 19v2M16 19v2M12 9V5M8 13h.01M12 13h.01M16 13h.01"/></symbol>
+  <symbol id="i-traffic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><circle cx="4.5" cy="5.5" r="1.8"/><circle cx="19.5" cy="5.5" r="1.8"/><circle cx="5" cy="19" r="1.8"/><circle cx="19" cy="18.5" r="1.8"/><path d="M10.2 10.3L5.8 6.6M13.8 10.3l4.4-3.7M10.3 13.8l-4 3.9M13.8 13.7l3.9 3.6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1"/><rect x="17" y="13" width="4" height="6" rx="1"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></symbol>
+  <symbol id="i-badge" viewBox="0 0 64 64"><path d="M32 3l25 14.5v29L32 61 7 46.5v-29z"/><path d="M32 9l20 11.5v23L32 55 12 43.5v-23z"/><path d="M32 22v16M26 38h12"/><circle cx="32" cy="19" r="2.5"/><path d="M25 15a9 9 0 0 1 14 0M22 11a13 13 0 0 1 20 0"/></symbol>
+</svg>
+
+<div id="app" class="hidden">
+  <header class="top">
+    <a class="brand" href="#home">
+      <svg class="badge"><use href="#i-badge"/></svg>
+      <span><b>BaseStation</b><small>off-grid node</small></span>
+    </a>
+    <nav class="crumbs" id="crumbs"></nav>
+    <div class="topright">
+      <span id="clock" class="clock"></span>
+      <button class="iconbtn" id="btn-refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
+      <button class="iconbtn" id="btn-logout" title="Sign out"><svg><use href="#i-logout"/></svg></button>
+    </div>
+  </header>
+
+  <!-- Home: Command Center -->
+  <main id="view-home" class="view">
+    <h1 class="title">Command Center</h1>
+    <p class="subtitle" id="home-sub">Loading status…</p>
+    <section class="tiles" id="tiles"></section>
+    <section class="strip" id="strip"></section>
+  </main>
+
+  <!-- Settings: sidebar + panel -->
+  <main id="view-settings" class="view hidden">
+    <aside class="side">
+      <div class="side-title"><svg><use href="#i-settings"/></svg> Settings</div>
+      <nav class="sidenav" id="sidenav"></nav>
+      <a class="sideitem back" href="#home"><svg><use href="#i-back"/></svg> Back to Home</a>
+    </aside>
+    <section class="panel" id="panel"></section>
+  </main>
+</div>
+
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-card">
+    <svg class="badge big"><use href="#i-badge"/></svg>
+    <h1>BaseStation</h1>
+    <p>Command Center for this node</p>
+    <input type="password" id="pw" placeholder="Password" autocomplete="current-password" autofocus>
+    <button type="submit" class="btn primary">Sign in</button>
+    <div id="login-err" class="err"></div>
+  </form>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+
+<script src="app.js"></script>
+</body>
+</html>

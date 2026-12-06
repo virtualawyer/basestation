@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ratspeak · BaseStation client kit</title><style>
+*{box-sizing:border-box}html,body{margin:0;background:#f3eee2;color:#12211a;font:17px/1.5 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+
+.top{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:2px solid #1d7a3f}.top b{font-size:18px}.top small{color:#5d6b61;display:block;line-height:1.1}
+.wrap{max-width:860px;margin:0 auto;padding:16px}h1{font-size:28px;margin:10px 0 4px}h2{font-size:21px;margin:26px 0 8px}h3{font-size:17px;margin:16px 0 6px}
+.lead{color:#5d6b61;margin:0 0 14px}.nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid #d6cfbd;border-radius:10px;background:#fbf8f0;color:#12211a;text-decoration:none;font-weight:700}
+.nav a.on{background:#1d7a3f;color:#e9f7ea;border-color:#155c30}.card{background:#fbf8f0;border:1px solid #d6cfbd;border-radius:12px;padding:14px 16px;margin:12px 0}
+ol li,ul li{margin:8px 0}code,kbd{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;background:#e9e2d0;padding:1px 6px;border-radius:6px}
+a{color:#0a97b7}.check{border-left:4px solid #1d7a3f;padding-left:12px}.amber{color:#d98c0a;font-weight:600}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.tile{display:block;padding:16px;border-radius:12px;background:#1d7a3f;color:#e9f7ea;text-decoration:none;min-height:96px}.tile b{display:block;font-size:19px}.tile span{opacity:.9;font-size:14px}
+@media(prefers-color-scheme:dark){.tile{background:#0f2a18;color:#2ee36a;border:1px solid #2ee36a}}
+.chart{margin:14px 0}.chart svg{width:100%;height:auto;display:block;border-radius:12px;border:1px solid #d6cfbd}.print{font-size:14px;color:#5d6b61}
+@media print{.top,.nav,.print{display:none}.chart{page-break-inside:avoid}}
+@media(prefers-color-scheme:dark){html,body{background:#000;color:#d9f2dd}.card{background:#0d1410;border-color:#1f2b23}a{color:#27e4ff}code,kbd{background:#0f2a18;color:#9df5b4}.top{border-color:#2ee36a}.nav a{background:#0d1410;border-color:#1f2b23;color:#d9f2dd}.nav a.on{background:#0f2a18;color:#2ee36a;border-color:#2ee36a}.check{border-color:#2ee36a}}
+</style></head><body><div class="top"><span><b>BaseStation</b><small>client kit</small></span></div><div class="wrap"><nav class="nav"><a class="" href="index.html">Client kit</a><a class="" href="flowcharts.html">Flowcharts</a><a class="" href="sideband-android.html">Sideband Android</a><a class="" href="sideband-desktop.html">Sideband desktop</a><a class="on" href="ratspeak.html">Ratspeak</a><a class="" href="halow-laptop.html">HaLow laptop</a><a class="" href="halow-bridge.html">HaLow pocket bridge</a></nav>
+<h1>Ratspeak</h1><p class="lead">Phone (Android) or desktop. The least setup of all: Ratspeak's default radio preset <em>is</em> the BaseStation standard, and its contact card carries the node's key, so messages to the node work before any announce.</p>
+<h2>1. Install and radio</h2><div class="card"><ol>
+<li>Install Ratspeak (ratspeak.org, or the APK from its GitHub releases).</li>
+<li><b>Settings › Reticulum interfaces › RNode</b>: on Android pick the RNode over Bluetooth (pair it in Android settings first, PIN on the board's screen); on desktop pick the USB port.</li>
+<li>Region <b>Americas</b>, preset <b>Medium Fast</b>. That is 915 MHz, 250 kHz, SF9, CR 4:5, 17 dBm: the standard. Leave the preset alone; it overrides anything typed under it.</li></ol></div>
+<h2>2. Wi-Fi and HaLow</h2><div class="card"><p>On BaseStation900's network, add a <b>TCP client</b> interface to <code>basestation.local</code> port <code>4242</code> and switch it on. Ratspeak then reaches the node over Wi-Fi or HaLow and keeps the radio for when those are gone.</p></div>
+<h2>3. Add the node</h2><div class="card"><ol>
+<li><b>Contacts › scan</b>, and scan the <b>Ratspeak</b> QR on the node's Network or Radio page. It is Ratspeak's own contact card (name, address, identity, public key); the Sideband code will not scan here.</li>
+<li>Press <b>Announce</b> once. The node appears in <b>Peers</b> as BaseStation Pi within a minute over LoRa, seconds over Wi-Fi.</li>
+<li>Open the chat and send <code>!ping</code>. <code>!help</code> lists the node's commands: status, where, boards when enabled.</li></ol></div>
+<h2>4. Field manners</h2><div class="card"><ul><li>Text only on LoRa. Short messages. One announce per arrival, not per minute.</li><li>Ratspeak has no propagation mailbox of its own; a message to someone out of range waits on your phone until a path appears. For store-and-forward through the node, use Sideband.</li></ul></div>
+<h2>The three checks</h2><div class="card check"><ol>
+<li><b>Console opens.</b> On BaseStation900's network, open <a href="http://basestation.local/">http://basestation.local/</a>. You should see the BaseStation sign-in page. (On LoRa only, skip this one.)</li>
+<li><b>The node is in Peers.</b> In your app, <b>BaseStation Pi</b> appears in the peers or announces list. If not, press Announce in your app and wait 30 seconds; on LoRa, wait for the node's own announce (every 30 minutes) or request the path.</li>
+<li><b>A message round-trips.</b> Open a conversation with BaseStation Pi and send <code>!ping</code>. The node answers within seconds on Wi-Fi, within about a minute on LoRa. <code>!help</code> lists what else it answers.</li></ol></div><p class="print">BaseStation client kit · served from the node's SD card at /manuals/clients/ · no login, no internet.</p></div></body></html>

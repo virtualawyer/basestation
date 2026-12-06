@@ -1,0 +1,24 @@
+#cloud-config
+# First-boot configuration for the BaseStation Pi (Raspberry Pi OS trixie reads this with cloud-init,
+# once, as instance "rpios-image"). The @...@ placeholders are filled in by pi/flash-sd.sh from
+# keys/pi-secrets.env when it stages the card; this file itself holds no secrets. The admin password
+# is set by provision.sh from the staged admin.env (shredded afterwards), so no hash is stored here.
+hostname: basestation
+manage_etc_hosts: true
+timezone: @PI_TIMEZONE@
+keyboard:
+  model: pc105
+  layout: us
+ssh_pwauth: false
+users:
+- name: @PI_ADMIN_USER@
+  gecos: BaseStation admin
+  groups: [adm, dialout, cdrom, sudo, audio, video, plugdev, games, users, input, render, netdev, gpio, i2c, spi]
+  shell: /bin/bash
+  lock_passwd: false
+  sudo: ALL=(ALL) NOPASSWD:ALL
+  ssh_authorized_keys:
+  - "@PI_SSH_PUBKEY@"
+# Provision rnsd + Mesher + the beacon receiver as soon as the network is up (log: /var/log/basestation-provision.log).
+runcmd:
+- [bash, /boot/firmware/basestation/provision.sh]

@@ -1,0 +1,10 @@
+[Unit]
+Description=BaseStation weather: every 10 minutes the job checks whether the 05:30, 11:30 or 17:30 slot still needs a download, or the node moved more than 20 km
+
+[Timer]
+OnCalendar=*-*-* *:00/10:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

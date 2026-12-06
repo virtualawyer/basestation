@@ -1,0 +1,3 @@
+# Replace this whole file with YOUR age public key (one line starting with age1...).
+# Make the pair on your own computer: age-keygen -o keys/basestation-backup.agekey  (prints the public key).
+# The private key never goes on the Pi; pi/backup/install.sh refuses to install until this holds an age1 key.

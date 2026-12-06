@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sideband on a laptop · BaseStation client kit</title><style>
+*{box-sizing:border-box}html,body{margin:0;background:#f3eee2;color:#12211a;font:17px/1.5 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+
+.top{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:2px solid #1d7a3f}.top b{font-size:18px}.top small{color:#5d6b61;display:block;line-height:1.1}
+.wrap{max-width:860px;margin:0 auto;padding:16px}h1{font-size:28px;margin:10px 0 4px}h2{font-size:21px;margin:26px 0 8px}h3{font-size:17px;margin:16px 0 6px}
+.lead{color:#5d6b61;margin:0 0 14px}.nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid #d6cfbd;border-radius:10px;background:#fbf8f0;color:#12211a;text-decoration:none;font-weight:700}
+.nav a.on{background:#1d7a3f;color:#e9f7ea;border-color:#155c30}.card{background:#fbf8f0;border:1px solid #d6cfbd;border-radius:12px;padding:14px 16px;margin:12px 0}
+ol li,ul li{margin:8px 0}code,kbd{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;background:#e9e2d0;padding:1px 6px;border-radius:6px}
+a{color:#0a97b7}.check{border-left:4px solid #1d7a3f;padding-left:12px}.amber{color:#d98c0a;font-weight:600}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.tile{display:block;padding:16px;border-radius:12px;background:#1d7a3f;color:#e9f7ea;text-decoration:none;min-height:96px}.tile b{display:block;font-size:19px}.tile span{opacity:.9;font-size:14px}
+@media(prefers-color-scheme:dark){.tile{background:#0f2a18;color:#2ee36a;border:1px solid #2ee36a}}
+.chart{margin:14px 0}.chart svg{width:100%;height:auto;display:block;border-radius:12px;border:1px solid #d6cfbd}.print{font-size:14px;color:#5d6b61}
+@media print{.top,.nav,.print{display:none}.chart{page-break-inside:avoid}}
+@media(prefers-color-scheme:dark){html,body{background:#000;color:#d9f2dd}.card{background:#0d1410;border-color:#1f2b23}a{color:#27e4ff}code,kbd{background:#0f2a18;color:#9df5b4}.top{border-color:#2ee36a}.nav a{background:#0d1410;border-color:#1f2b23;color:#d9f2dd}.nav a.on{background:#0f2a18;color:#2ee36a;border-color:#2ee36a}.check{border-color:#2ee36a}}
+</style></head><body><div class="top"><span><b>BaseStation</b><small>client kit</small></span></div><div class="wrap"><nav class="nav"><a class="" href="index.html">Client kit</a><a class="" href="flowcharts.html">Flowcharts</a><a class="" href="sideband-android.html">Sideband Android</a><a class="on" href="sideband-desktop.html">Sideband desktop</a><a class="" href="ratspeak.html">Ratspeak</a><a class="" href="halow-laptop.html">HaLow laptop</a><a class="" href="halow-bridge.html">HaLow pocket bridge</a></nav>
+<h1>Sideband on a laptop</h1><p class="lead">Mac or Linux, the RNode on a USB cable. Same setup as Android, with a serial port instead of Bluetooth.</p>
+<h2>1. Install</h2><div class="card"><p>Python 3 and <code>pip install sbapp</code>, then run <code>sideband</code>. (Pre-built desktop packages also exist on GitHub, markqvist/Sideband, Releases.) First start creates your identity.</p></div>
+<h2>2. Wi-Fi and HaLow</h2><div class="card"><ol>
+<li>Join BaseStation900's Wi-Fi, or plug the HaLow dongle in and join HaLow (see the <a href="halow-laptop.html">HaLow laptop</a> page).</li>
+<li><b>Settings › Connectivity</b>: turn on <b>Connect via local WiFi/Ethernet</b>, and <b>Connect via TCP</b> with host <code>basestation.local</code>, port <code>4242</code>.</li></ol></div>
+<h2>3. The RNode on USB</h2><div class="card"><ol>
+<li>Plug the Heltec V4 in with a data cable (charge-only cables give you nothing: no port appears). The port is <code>/dev/cu.usbmodemXXXX</code> on a Mac, <code>/dev/ttyACM0</code> on Linux.</li>
+<li><b>Settings › Connectivity › Connect via RNode</b>: choose the port, set the standard radio below, TX power 17.</li>
+<li>If the port vanished after a replug, press the board's RST button or replug; macOS sometimes leaves a half-enumerated device behind.</li></ol></div>
+<div class="card"><h3>The one radio standard</h3><p>Every BaseStation radio uses <b>915.000 MHz</b>, bandwidth <b>250 kHz</b>, spreading factor <b>SF9</b>, coding rate <b>CR 4:5</b>. In Ratspeak that is region <b>Americas</b>, preset <b>Medium Fast</b>, the defaults. Never "reach farther" by changing the spreading factor: a radio on other settings simply vanishes from the mesh. Range comes from relays, not from SF12.</p></div>
+<h2>4. Node and mailbox</h2><div class="card"><p>As on Android: add <code>lxma://<your node's LXMF address></code> as a conversation, set the propagation node to BaseStation Pi (<code><hash>…</code>), turn on <b>Try propagation if direct delivery fails</b>, announce once.</p>
+<p class="amber">Only one program can own the RNode's USB port. Quit Ratspeak or any rnsd before starting Sideband with the same RNode.</p></div>
+<h2>The three checks</h2><div class="card check"><ol>
+<li><b>Console opens.</b> On BaseStation900's network, open <a href="http://basestation.local/">http://basestation.local/</a>. You should see the BaseStation sign-in page. (On LoRa only, skip this one.)</li>
+<li><b>The node is in Peers.</b> In your app, <b>BaseStation Pi</b> appears in the peers or announces list. If not, press Announce in your app and wait 30 seconds; on LoRa, wait for the node's own announce (every 30 minutes) or request the path.</li>
+<li><b>A message round-trips.</b> Open a conversation with BaseStation Pi and send <code>!ping</code>. The node answers within seconds on Wi-Fi, within about a minute on LoRa. <code>!help</code> lists what else it answers.</li></ol></div><p class="print">BaseStation client kit · served from the node's SD card at /manuals/clients/ · no login, no internet.</p></div></body></html>

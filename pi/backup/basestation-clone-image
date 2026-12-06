@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# BaseStation spare-card clone: copy the running Pi's SD card (boot + root) into an image file or
+# straight onto a spare card in a USB reader, without taking the node down (an equivalent of
+# RonR's image-backup; nothing to download).
+#
+#   sudo basestation-clone-image                         image file, minimal size, grows on first boot
+#   sudo basestation-clone-image --out /path/x.img --zstd   ... and compress it for the trip to the Mac
+#   sudo basestation-clone-image --device /dev/sda       WIPE /dev/sda (spare card in a USB reader) and clone onto it
+#
+# Options: --out FILE | --device DEV, --zstd (image only), --with-weather (keep /srv/local/weather;
+# default leaves it out, the job refills it), --yes (no prompt; for --device you still must name it).
+# How: same MBR disk id as the original (so cmdline.txt/fstab PARTUUIDs match), FAT32 "bootfs" with
+# the original start/size, ext4 "rootfs"; rsync of the live filesystems, then a short consistency
+# pass with rnsd/Mesher/receiver stopped (about 10 s) for the database and identities.
+# An image's root partition is just big enough; a one-shot unit grows it to the card on first boot.
+# The clone IS the node (same keys, LXMF address, tunnel credentials): never run both at once.
+set -euo pipefail
+VERSION=1.0.0
+OUT="" DEVICE="" ZSTD=0 WEATHER=0 YES=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --out) OUT=${2:?}; shift ;;
+    --device) DEVICE=${2:?}; shift ;;
+    --zstd) ZSTD=1 ;;
+    --with-weather) WEATHER=1 ;;
+    --yes | -y) YES=1 ;;
+    --version) echo "basestation-clone-image $VERSION"; exit 0 ;;
+    -h | --help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+log() { echo "clone: $*"; }
+die() { echo "clone: ERROR: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run with sudo"
+[ -n "$OUT" ] && [ -n "$DEVICE" ] && die "--out or --device, not both"
+for t in sfdisk losetup mkfs.vfat mkfs.ext4 rsync e2fsck python3; do
+  command -v "$t" >/dev/null || [ -x "/usr/sbin/$t" ] || [ -x "/sbin/$t" ] || die "$t missing (sudo apt install rsync dosfstools fdisk e2fsprogs)"
+done
+
+# Tests set CLONE_SRC_ROOT/CLONE_SRC_BOOT/CLONE_LAYOUT (an `sfdisk -J` dump) and CLONE_NO_SERVICES.
+SRC=${CLONE_SRC_ROOT:-/}; SRC=${SRC%/}
+BOOT=${CLONE_SRC_BOOT:-/boot/firmware}
+if [ -n "${CLONE_LAYOUT:-}" ]; then LAYOUT=$(cat "$CLONE_LAYOUT"); SRCDISK=test
+else
+  rootdev=$(findmnt -no SOURCE /)
+  SRCDISK=/dev/$(lsblk -no PKNAME "$rootdev")
+  LAYOUT=$(sfdisk -J "$SRCDISK")
+fi
+read -r DISKID BSTART BSIZE RSTART < <(python3 -c '
+import json, sys
+t = json.loads(sys.stdin.read())["partitiontable"]
+p = t["partitions"]
+assert t["label"] == "dos" and len(p) >= 2, "expected an MBR card with boot + root"
+print(t["id"], p[0]["start"], p[0]["size"], p[1]["start"])' <<<"$LAYOUT")
+log "source $SRCDISK: disk id $DISKID, boot ${BSIZE} sectors at $BSTART, root at $RSTART"
+
+EXCL=("/proc/*" "/sys/*" "/dev/*" "/run/*" "/tmp/*" "/mnt/*" "/media/*" "/lost+found" "/var/tmp/*" "/var/swap" "/swapfile"
+      "/var/cache/apt/archives/*.deb" "/var/backups/basestation/clone/*" "/boot/firmware/*")
+[ "$WEATHER" = 1 ] || EXCL+=("/srv/local/weather/*")
+while read -r f _; do [ "${f#/}" != "$f" ] && [ -f "$f" ] && EXCL+=("$f"); done < <(tail -n +2 /proc/swaps 2>/dev/null)
+[ -n "$OUT" ] || [ -n "$DEVICE" ] || OUT=/var/backups/basestation/clone/basestation-clone-$(date +%Y%m%d).img
+if [ -n "$OUT" ]; then OUT=$(realpath -m "$OUT"); EXCL+=("${OUT#"$SRC"}" "${OUT#"$SRC"}.zst"); fi
+rsync_excl=(); du_excl=()
+for e in "${EXCL[@]}"; do rsync_excl+=(--exclude="$e"); du_excl+=(--exclude="$SRC$e"); done
+
+used=$(du -sxB1 "${du_excl[@]}" "$SRC/" 2>/dev/null | cut -f1)
+log "root data to copy: $((used / 1024 / 1024)) MiB"
+need=$(( (used + used / 5 + 768 * 1024 * 1024) / 512 ))          # +20 % + 768 MiB for ext4 and growth
+need=$(( (need + 8191) / 8192 * 8192 ))                          # whole 4 MiB steps
+
+if [ -n "$DEVICE" ]; then
+  [ -b "$DEVICE" ] || die "$DEVICE is not a block device"
+  [ "$(lsblk -no TYPE "$DEVICE" | head -1)" = disk ] || die "$DEVICE is a partition; give the whole card (e.g. /dev/sda)"
+  [ "$DEVICE" != "$SRCDISK" ] || die "$DEVICE is the card this Pi runs from"
+  lsblk -no MOUNTPOINT "$DEVICE" | grep -q . && die "$DEVICE has mounted partitions; unmount them first"
+  devsec=$(( $(blockdev --getsize64 "$DEVICE") / 512 ))
+  [ "$devsec" -ge $((RSTART + need)) ] || die "$DEVICE is too small ($((devsec / 2048)) MiB, need $(((RSTART + need) / 2048)) MiB)"
+  lsblk -o NAME,SIZE,MODEL,TRAN "$DEVICE"
+  echo "THIS ERASES EVERYTHING ON $DEVICE. Type its name ($(basename "$DEVICE")) to go on:"
+  read -r answer; [ "$answer" = "$(basename "$DEVICE")" ] || die "cancelled"
+  TARGET=$DEVICE; RSIZE=$((devsec - RSTART))
+else
+  mkdir -p "$(dirname "$OUT")"
+  avail=$(df -B1 --output=avail "$(dirname "$OUT")" | tail -1)
+  want=$(( used + used / 10 + 1024 * 1024 * 1024 + (ZSTD == 1 ? used / 2 : 0) ))
+  [ "$avail" -ge "$want" ] || die "not enough room in $(dirname "$OUT"): $((avail / 1024 / 1024)) MiB free, about $((want / 1024 / 1024)) MiB needed"
+  if [ "$YES" != 1 ] && [ -t 0 ]; then
+    printf 'Write a %s MiB image to %s? [y/N] ' "$(((RSTART + need) / 2048))" "$OUT"; read -r a; [ "$a" = y ] || die "cancelled"
+  fi
+  rm -f "$OUT"; truncate -s $(((RSTART + need) * 512)) "$OUT"
+  TARGET=$OUT; RSIZE=$need
+fi
+
+MNT=$(mktemp -d /run/basestation-clone.XXXXXX)
+LB="" LR=""
+cleanup() {
+  set +e
+  mountpoint -q "$MNT/boot" && umount "$MNT/boot"
+  mountpoint -q "$MNT/root" && umount "$MNT/root"
+  [ -n "$LB" ] && losetup -d "$LB"; [ -n "$LR" ] && losetup -d "$LR"
+  rmdir "$MNT/boot" "$MNT/root" "$MNT" 2>/dev/null
+}
+trap cleanup EXIT
+
+log "partitioning $TARGET (disk id $DISKID)"
+sfdisk --quiet --wipe always "$TARGET" <<EOF
+label: dos
+label-id: $DISKID
+unit: sectors
+
+start=$BSTART, size=$BSIZE, type=c
+start=$RSTART, size=$RSIZE, type=83
+EOF
+LB=$(losetup -f --show -o $((BSTART * 512)) --sizelimit $((BSIZE * 512)) "$TARGET")
+LR=$(losetup -f --show -o $((RSTART * 512)) --sizelimit $((RSIZE * 512)) "$TARGET")
+mkfs.vfat -F 32 -n bootfs "$LB" >/dev/null
+mkfs.ext4 -q -F -L rootfs "$LR"
+mkdir -p "$MNT/boot" "$MNT/root"
+mount "$LB" "$MNT/boot"; mount "$LR" "$MNT/root"
+
+log "copying the root filesystem (live)"
+rsync -aHAXx --numeric-ids --delete "${rsync_excl[@]}" "$SRC/" "$MNT/root/"
+log "copying the boot partition"
+rsync -rtx --delete "$BOOT/" "$MNT/boot/"
+
+# Consistency pass: the database and identities with their writers stopped.
+STATE="var/lib/mesher var/lib/basestation"
+if [ -z "${CLONE_NO_SERVICES:-}" ]; then
+  log "consistency pass: stopping rnsd (Mesher + receiver follow) for a few seconds"
+  systemctl stop basestation-receiver.service mesher.service rnsd.service
+  trap 'systemctl start rnsd.service mesher.service basestation-receiver.service; cleanup' EXIT
+fi
+for p in $STATE; do [ -d "$SRC/$p" ] && rsync -aHAX --numeric-ids --delete "$SRC/$p/" "$MNT/root/$p/"; done
+if [ -z "${CLONE_NO_SERVICES:-}" ]; then
+  systemctl start rnsd.service; sleep 3; systemctl start mesher.service basestation-receiver.service
+  trap cleanup EXIT
+  log "services started again"
+fi
+
+if [ -z "$DEVICE" ]; then   # grow root to the card on the clone's first boot
+  install -d "$MNT/root/etc/basestation" "$MNT/root/etc/systemd/system/multi-user.target.wants"
+  date -u +%FT%TZ >"$MNT/root/etc/basestation/expand-root-pending"
+  cat >"$MNT/root/etc/systemd/system/basestation-expand-root.service" <<'UNIT'
+[Unit]
+Description=BaseStation clone: grow the root partition to fill the card (first boot of a clone)
+ConditionPathExists=/etc/basestation/expand-root-pending
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'r=$(findmnt -no SOURCE /); d=/dev/$(lsblk -no PKNAME "$r"); growpart "$d" 2 || true; resize2fs "$r"; rm -f /etc/basestation/expand-root-pending'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  ln -sf /etc/systemd/system/basestation-expand-root.service "$MNT/root/etc/systemd/system/multi-user.target.wants/basestation-expand-root.service"
+fi
+grep -q "PARTUUID=${DISKID#0x}-02" "$MNT/boot/cmdline.txt" 2>/dev/null || log "WARNING: cmdline.txt does not name PARTUUID=${DISKID#0x}-02"
+used_img=$(df -h --output=used "$MNT/root" | tail -1 | tr -d ' ')
+sync; umount "$MNT/boot" "$MNT/root"
+e2fsck -fn "$LR" >/dev/null 2>&1 || die "e2fsck found problems in the clone's root filesystem"
+log "root filesystem check ok ($used_img used)"
+losetup -d "$LB" "$LR"; LB="" LR=""
+sync
+
+if [ -n "$DEVICE" ]; then
+  log "done: $DEVICE is a clone of this node. Label the card, keep it in the go-bag."
+  exit 0
+fi
+if [ "$ZSTD" = 1 ]; then
+  log "compressing"
+  zstd -q -T0 -3 --rm -f "$OUT" -o "$OUT.zst"; OUT=$OUT.zst
+fi
+(cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" >"$(basename "$OUT").sha256")
+log "done: $OUT ($(du -h "$OUT" | cut -f1)); sha256 in $OUT.sha256"
+log "write it to a spare card from the Mac: bash pi/backup/write-spare-card.sh <image> <diskN>"

@@ -1,0 +1,10 @@
+[Unit]
+Description=BaseStation: encrypted backup of the node's identity and settings
+Documentation=file:///usr/local/share/basestation/RESTORE.txt
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/basestation-backup
+Nice=10
+IOSchedulingClass=idle

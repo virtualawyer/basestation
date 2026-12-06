@@ -1,0 +1,22 @@
+BASESTATION FIELD RESTORE (short form; full runbook: basestation/pi/docs/FIELD-RESTORE.md)
+
+This stick holds encrypted backups of the BaseStation Pi (basestation-*.tar.zst.age), their
+.sha256 files, and the tools basestation-restore + basestation-clone-image.
+The archives open ONLY with the private key keys/basestation-backup.agekey (Mac, go-bag paper
+copy or password manager). It is not on this stick unless you put it there.
+
+Fastest path: boot the spare SD card (a clone of the node), then bring it up to date:
+  1. Spare card in the Pi, power on, wait 2 min. ssh <admin>@basestation.local
+  2. Plug this stick in, then:
+       sudo mkdir -p /mnt/bs && sudo mount -L BSBACKUP /mnt/bs
+       ls -t /mnt/bs/basestation-backups/*.age | head -1          (newest archive)
+  3. Copy the key on (scp from the Mac, or type it from the paper copy into a file):
+       nano /tmp/k && chmod 600 /tmp/k
+  4. Dry run, then the real thing:
+       sudo basestation-restore --dry-run -i /tmp/k /mnt/bs/basestation-backups/<newest>.age
+       sudo basestation-restore -i /tmp/k /mnt/bs/basestation-backups/<newest>.age
+  5. shred -u /tmp/k ; sudo umount /mnt/bs ; sudo reboot
+  Add --expect <your node's LXMF address> and the restore stops if the archive holds another node.
+
+No spare card: flash a new one from the Mac with pi/flash-sd.sh (needs internet on first boot),
+optionally with RESTORE_ARCHIVE=... RESTORE_KEY=... so provisioning restores by itself.

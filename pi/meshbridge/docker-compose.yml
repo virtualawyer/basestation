@@ -1,0 +1,21 @@
+# mesh-api (mr-tbot/mesh-api, GPL-3.0) for the BaseStation's Meshtastic/MeshCore bridge.
+# Installed to /opt/mesh-api by install.sh; started only by `basestation-meshbridge on`.
+# Its web UI is only on 127.0.0.1:5100 (Kavita owns :5000); reach it with
+#   ssh -L 5100:127.0.0.1:5100 admin@<pi>   then http://localhost:5100/dashboard
+services:
+  mesh-api:
+    image: basestation/mesh-api:0.7.5.3
+    container_name: mesh-api
+    ports:
+      - "127.0.0.1:5100:5000"
+    devices:
+      - /dev/meshradio0:/dev/ttyUSB0
+    volumes:
+      - ./config/config.json:/app/config.json
+      - ./config/commands_config.json:/app/commands_config.json
+      - ./config/motd.json:/app/motd.json
+      - ./logs:/app/logs
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}

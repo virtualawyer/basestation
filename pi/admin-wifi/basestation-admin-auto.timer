@@ -1,0 +1,10 @@
+[Unit]
+Description=BaseStation: check every 30 s whether the admin Wi-Fi should be on (mode auto)
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,25 @@
+[Unit]
+Description=Reticulum shared instance (rnsd) with the BaseStation RNode
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mesher
+Group=mesher
+SupplementaryGroups=dialout
+Environment=HOME=/var/lib/mesher
+Environment=PYTHONUNBUFFERED=1
+# Give a slow USB enumeration up to 30 s; start anyway so the LAN side comes up.
+ExecStartPre=-/bin/sh -c 'timeout 30 sh -c "until [ -e /dev/rnode0 ]; do sleep 1; done" || echo "rnsd: /dev/rnode0 not present, starting without the radio"'
+ExecStart=/opt/mesher/venv/bin/python -m RNS.Utilities.rnsd --config /var/lib/mesher/.reticulum -v
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/mesher
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=BaseStation beacon receiver (CSV + GPX log)
+After=rnsd.service
+Requires=rnsd.service
+PartOf=rnsd.service
+
+[Service]
+Type=simple
+User=mesher
+Group=mesher
+Environment=HOME=/var/lib/mesher
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/bin/sleep 3
+ExecStart=/opt/mesher/venv/bin/python /opt/basestation/host/basestation_receiver.py --key-file /var/lib/mesher/nomad.key --config /var/lib/mesher/.reticulum --csv /var/lib/basestation/beacons.csv --gpx /var/lib/basestation/beacons.gpx
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/mesher /var/lib/basestation
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+# RNode (Heltec WiFi LoRa 32 V4: ESP32-S3 native USB 303a:1001; CP210x boards 10c4:ea60).
+# A board claimed by 98-meshbridge.rules (Meshtastic/MeshCore bridge radio) is skipped.
+SUBSYSTEM=="tty", ENV{BASESTATION_ROLE}!="meshbridge", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="rnode0", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ENV{BASESTATION_ROLE}!="meshbridge", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="rnode0", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"

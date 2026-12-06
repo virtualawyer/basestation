@@ -1,0 +1,7 @@
+[Unit]
+Description=BaseStation heartbeat: one journal line with network, temperature and memory
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/basestation-heartbeat
+SyslogIdentifier=basestation-heartbeat

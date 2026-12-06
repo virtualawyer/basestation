@@ -1,0 +1,19 @@
+BaseStation firmware
+
+This folder is a modified copy of the RNode Firmware by Mark Qvist
+(https://github.com/markqvist/RNode_Firmware, release 1.86, commit d39339f).
+It is licensed under the GNU General Public License version 3 only, as in
+the unchanged LICENSE file in this folder. The GPL-3.0 applies to everything
+inside firmware/, including the BaseStation changes.
+
+Modified by BaseStation contributors (2026): an encrypted GPS-beacon mode for
+the Heltec WiFi LoRa 32 V4 (BASESTATION.h, basestation_codec.h, the
+heltec32_v4_basestation Makefile targets, and changes in RNode_Firmware.ino,
+Boards.h, Display.h, Framing.h, Input.h, ROM.h, Remote.h and Utilities.h).
+Stock targets build unchanged. Compare with upstream commit d39339f for the
+exact changes.
+
+The rest of this repository (host/ except rnodeconf_basestation.py, pi/,
+docs/, keys/ and the top-level files) is under the Reticulum License; see
+LICENSE at the repository root. host/rnodeconf_basestation.py keeps Mark
+Qvist's Reticulum License (host/LICENSE-Reticulum).

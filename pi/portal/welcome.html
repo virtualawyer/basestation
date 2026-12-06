@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BaseStation network</title>
+<style>
+  :root { --bg:#f3eee2; --panel:#fffaf0; --ink:#12211a; --muted:#566b60; --green:#1f7a3f; --cyan:#0a97b7; --amber:#c47a00; --red:#b3261e; --line:#d9cfb8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#070a08; --panel:#101612; --ink:#e6f0e8; --muted:#8fa597; --green:#39d36b; --cyan:#33c6e6; --amber:#ffb020; --red:#ff6b5e; --line:#26332b; } }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:26px; margin:6px 0 4px; } h2 { font-size:19px; margin:0 0 6px; }
+  .lead { color:var(--muted); margin:0 0 18px; }
+  .go { display:block; text-align:center; background:var(--green); color:#fff; text-decoration:none; font-weight:700; font-size:20px; padding:16px; border-radius:12px; margin:0 0 18px; }
+  .ok { border:2px solid var(--green); border-radius:12px; padding:12px 14px; margin:0 0 18px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin:0 0 14px; }
+  .sos { border-color:var(--red); }
+  .sos h2 { color:var(--red); }
+  a { color:var(--cyan); }
+  code { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:1px 6px; font-size:15px; word-break:break-all; }
+  ul { margin:6px 0 0; padding-left:20px; } li { margin:4px 0; }
+  .small { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BaseStation network</h1>
+  <p class="lead">An off-grid community node: maps, messages over radio, weather and emergency check-in. The internet may be slow or absent here; everything below works without it.</p>
+
+  <a class="go" id="continue" href="/" hidden>Continue to the internet</a>
+  <p class="ok" id="connected">You are on the local network. Open the <a href="/">BaseStation console</a> for the map, weather and manuals.</p>
+
+  <div class="card sos">
+    <h2>Emergency</h2>
+    Send <code>!sos what happened</code> as a message to the node (address below). Helpers are alerted at once by radio and SMS, with your position if you share it. Not urgent: <code>!need water for 4</code>. All fine: <code>!ok</code>.
+  </div>
+
+  <div class="card">
+    <h2>Messages over the mesh</h2>
+    Install <b>Sideband</b> (Android, desktop) or <b>Ratspeak</b>, then add the node: <code>@LXMF@</code>.
+    <ul>
+      <li><a href="/manuals/clients/sideband-android.html">Sideband on Android</a> · <a href="/manuals/clients/sideband-desktop.html">desktop</a> · <a href="/manuals/clients/ratspeak.html">Ratspeak</a></li>
+      <li><a href="/manuals/clients/index.html">All device guides</a> and <a href="/manuals/clients/flowcharts.html">what to do when a message is stuck</a></li>
+      <li>Send <code>!help</code> to the node for its commands; <code>!join alerts</code> for quake and disaster alerts.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Maps and info</h2>
+    <ul>
+      <li><a href="/maps/">Offline map</a> of the area, with weather layers</li>
+      <li><a href="/">Console</a>: weather, roll call board, manuals</li>
+      <li><a href="/manuals/">Emergency manuals</a></li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Other apps</h2>
+    <ul>
+      <li><b>ATAK / iTAK</b>: the node's positions show on Mesh SA by themselves; or add server <code><span class="host">this node</span>:8087</code>, protocol TCP.</li>
+      <li><b>NomadNet / MeshChat</b>: the node's pages, also over LoRa: <code>@PAGES@</code></li>
+      <li><b>Reticulum</b> without auto-discovery: TCP <code><span class="host">this node</span>:4242</code></li>
+    </ul>
+  </div>
+  <p class="small">BaseStation · <span id="when"></span></p>
+</main>
+<script>
+// openNDS (FAS level 0) sends the visitor here with ?tok=...&redir=...&gatewayaddress=...&authdir=... ;
+// the Continue button lets the router open the internet for this device.
+function authUrl(q) {
+  var tok = q.get("tok");
+  if (!tok) return null;
+  var redir = q.get("redir") || q.get("originurl") || "";
+  var base = q.get("authaction");
+  if (!base) {
+    var gw = q.get("gatewayaddress");
+    if (!gw) return null;
+    base = "http://" + gw + "/" + (q.get("authdir") || "opennds_auth") + "/";
+  }
+  return base + (base.indexOf("?") < 0 ? "?" : "&") + "tok=" + encodeURIComponent(tok) + (redir ? "&redir=" + encodeURIComponent(redir) : "");
+}
+if (typeof document !== "undefined") {
+  var u = authUrl(new URLSearchParams(location.search));
+  if (u) { var c = document.getElementById("continue"); c.href = u; c.hidden = false; document.getElementById("connected").hidden = true; }
+  document.querySelectorAll(".host").forEach(function (e) { e.textContent = location.hostname || "this node"; });
+  document.getElementById("when").textContent = "page built @BUILT@";
+}
+if (typeof module !== "undefined") module.exports = { authUrl: authUrl };
+</script>
+</body>
+</html>

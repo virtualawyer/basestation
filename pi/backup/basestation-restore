@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# BaseStation restore: put a basestation-backup archive back onto a (freshly provisioned) Pi so it
+# comes back with the SAME mesh identity and settings.
+#
+#   sudo basestation-restore -i basestation-backup.agekey basestation-<host>-<stamp>.tar.zst.age
+#   basestation-restore --dry-run -i KEY ARCHIVE          decrypt, verify, print the plan; change nothing
+#   basestation-restore --root /tmp/scratch -i KEY ARCHIVE restore into a scratch tree (no services)
+#
+# Options:
+#   -i, --identity FILE    age private key (keys/basestation-backup.agekey); not needed for a
+#                          decrypted .tar.zst / .tar or an unpacked folder
+#   --root DIR             restore under DIR instead of / (implies --no-services)
+#   --dry-run              stop after the checks and the plan
+#   --no-services          do not stop or start anything
+#   --no-start             stop the services and restore, but leave them stopped (provision.sh)
+#   --system MODE          unit files, udev rules, helper tools: missing (default) | all | none
+#   --expect HASH          LXMF address that must come back (default: $BASESTATION_LXMF if set,
+#                          else "manifest" = whatever the archive says, checked against its identity)
+#   --python PATH          Python with RNS for the address check (default /opt/mesher/venv/bin/python)
+#   --yes                  no confirmation prompt (required when stdin is not a terminal)
+#
+# Order: checks (checksums, LXMF address computed from the archived identity) BEFORE anything is
+# touched; then stop cloudflared, console, receiver, mesher, rnsd; snapshot what is there now to
+# /var/backups/basestation/pre-restore-<stamp>.tgz; copy; fix owners; start rnsd, mesher,
+# receiver, console, cloudflared; ask the running Mesher for its address.
+set -euo pipefail
+VERSION=1.0.0
+DEFAULT_EXPECT=${BASESTATION_LXMF:-manifest}   # set BASESTATION_LXMF to your node's LXMF address to pin it
+STATE_PATHS="var/lib/mesher etc/mesher etc/basestation etc/cloudflared root/.cloudflared
+etc/NetworkManager/system-connections var/lib/basestation srv/media/Tracks srv/local/manuals
+opt/homelab-dashboard/config.json etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub
+etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub"
+# Replaced wholesale (a fresh install's own identity, database and WAL files must not survive);
+# every other state path is overlaid, so profiles that exist only on the new Pi stay.
+REPLACE_PATHS="var/lib/mesher var/lib/basestation"
+STOP_ORDER="basestation-backup.timer cloudflared.service basestation-console.service basestation-weather.timer basestation-weather.service basestation-receiver.service mesher.service rnsd.service"
+START_ORDER="rnsd.service mesher.service basestation-receiver.service basestation-console.service cloudflared.service basestation-weather.timer basestation-backup.timer"
+
+IDENTITY="" ROOT=/ DRY=0 SERVICES=1 START=1 SYSTEM=missing EXPECT=$DEFAULT_EXPECT YES=0
+PY=${RESTORE_PYTHON:-/opt/mesher/venv/bin/python}
+API=${RESTORE_MESHER_API:-http://127.0.0.1:8777/api/v1/status}
+WAIT=${RESTORE_API_WAIT:-90}
+ARCHIVE=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -i | --identity) IDENTITY=${2:?}; shift ;;
+    --root) ROOT=${2:?}; SERVICES=${SERVICES_FORCED:-0}; shift ;;
+    --with-services) SERVICES=1; SERVICES_FORCED=1 ;;   # testing: services even with --root
+    --dry-run) DRY=1 ;;
+    --no-services) SERVICES=0 ;;
+    --no-start) START=0 ;;
+    --system) SYSTEM=${2:?}; shift ;;
+    --expect) EXPECT=${2:?}; shift ;;
+    --python) PY=${2:?}; shift ;;
+    --yes | -y) YES=1 ;;
+    --version) echo "basestation-restore $VERSION"; exit 0 ;;
+    -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) ARCHIVE=$1 ;;
+  esac
+  shift
+done
+case $SYSTEM in missing | all | none) ;; *) echo "--system must be missing, all or none" >&2; exit 2 ;; esac
+
+log() { echo "restore: $*"; }
+die() { echo "restore: ERROR: $*" >&2; exit 1; }
+[ -n "$ARCHIVE" ] || die "which archive? (see --help)"
+[ -e "$ARCHIVE" ] || die "no such archive: $ARCHIVE"
+ROOT=${ROOT%/}; T=${ROOT:-}            # T = target prefix ("" for the real /)
+if [ "$DRY" = 0 ] && [ -z "$T" ] && [ "$(id -u)" != 0 ]; then die "run with sudo (or use --dry-run / --root)"; fi
+[ -z "$T" ] || mkdir -p "$T"
+
+# --- unpack -------------------------------------------------------------------------------------
+if [ -d "$ARCHIVE" ]; then
+  WORK=$(cd "$ARCHIVE" && pwd); KEEPWORK=1
+else
+  WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/basestation-restore.XXXXXX"); KEEPWORK=0
+  chmod 700 "$WORK"
+fi
+cleanup() { [ "$KEEPWORK" = 1 ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+if [ ! -d "$ARCHIVE" ]; then
+  if [ -f "$ARCHIVE.sha256" ]; then
+    (cd "$(dirname "$ARCHIVE")" && sha256sum -c --quiet "$(basename "$ARCHIVE").sha256") || die "archive does not match $ARCHIVE.sha256"
+    log "archive checksum ok"
+  fi
+  case $ARCHIVE in
+    *.age)
+      [ -n "$IDENTITY" ] || die "encrypted archive: pass the private key with -i (keys/basestation-backup.agekey)"
+      [ -f "$IDENTITY" ] || die "no such key file: $IDENTITY"
+      age -d -i "$IDENTITY" "$ARCHIVE" | zstd -dcq | tar -x -C "$WORK" || die "could not decrypt/unpack (wrong key or damaged archive)" ;;
+    *.zst) zstd -dcq "$ARCHIVE" | tar -x -C "$WORK" ;;
+    *.tar) tar -x -C "$WORK" -f "$ARCHIVE" ;;
+    *) die "unknown archive type: $ARCHIVE" ;;
+  esac
+fi
+
+# --- verify (nothing on the target has changed yet) ---------------------------------------------
+[ -f "$WORK/MANIFEST.txt" ] && [ -d "$WORK/root" ] || die "not a basestation-backup archive (no MANIFEST.txt/root)"
+mf() { sed -n "s/^$1=//p" "$WORK/MANIFEST.txt" | head -1; }
+[ "$(mf format)" = "basestation-backup/1" ] || die "unknown archive format '$(mf format)'"
+(cd "$WORK/root" && sha256sum -c --quiet ../SHA256SUMS) || die "file checksums inside the archive do not match"
+log "archive from $(mf hostname), $(mf created): $(wc -l <"$WORK/SHA256SUMS") files, checksums ok"
+[ -f "$WORK/root/var/lib/mesher/identity" ] || die "the archive holds no Mesher identity"
+"$PY" -c 'import RNS' 2>/dev/null || die "$PY cannot import RNS: pass --python <python with rns installed>"
+got=$("$PY" - "$WORK/root/var/lib/mesher/identity" <<'PY'
+import sys, RNS
+print(RNS.Destination.hash(RNS.Identity.from_file(sys.argv[1]), "lxmf", "delivery").hex())
+PY
+)
+[ "$EXPECT" = manifest ] && EXPECT=$(mf lxmf_address)
+[ "$got" = "$(mf lxmf_address)" ] || die "identity gives $got but the manifest says $(mf lxmf_address)"
+[ "$got" = "$EXPECT" ] || die "this archive's LXMF address is $got, expected $EXPECT (use --expect to restore another node)"
+log "LXMF address from the archived identity: $got (as expected)"
+
+# --- plan ---------------------------------------------------------------------------------------
+plan_state="" plan_sys="" skip_sys=""
+for p in $STATE_PATHS; do [ -e "$WORK/root/$p" ] && plan_state="$plan_state $p"; done
+eth0_netplan() { grep -lsE 'name: *"?eth0"?|^ *eth0:' "$T"/etc/netplan/*.yaml 2>/dev/null | head -1; }
+sys_files=$(cd "$WORK/root" && for p in $(mf system_paths); do [ -e "$p" ] && find "$p" -type f; done; true)
+for f in $sys_files; do
+  if [ "$SYSTEM" = none ]; then skip_sys="$skip_sys $f"; continue; fi
+  if [ "$SYSTEM" = missing ] && [ -e "$T/$f" ]; then skip_sys="$skip_sys $f"; continue; fi
+  case $f in
+    etc/netplan/*) [ "$SYSTEM" != all ] && [ -n "$(eth0_netplan)" ] && { skip_sys="$skip_sys $f"; continue; } ;;
+  esac
+  plan_sys="$plan_sys $f"
+done
+echo "Plan (target ${T:-/}):"
+for p in $plan_state; do
+  if echo " $REPLACE_PATHS " | grep -q " $p "; then how=replace; else how=overlay; fi
+  printf '  %-8s /%s%s\n' "$how" "$p" "$([ -e "$T/$p" ] && echo "" || echo "  (new)")"
+done
+for f in $plan_sys; do printf '  %-8s /%s\n' system "$f"; done
+[ -n "$skip_sys" ] && echo "  kept as they are on the target (--system $SYSTEM):$(for f in $skip_sys; do printf ' /%s' "$f"; done)"
+[ "$SERVICES" = 1 ] && echo "  services: stop $(echo $STOP_ORDER), then start $(echo $START_ORDER)$([ "$START" = 0 ] && echo ' (NOT started: --no-start)')"
+if [ "$DRY" = 1 ]; then log "dry run: nothing changed"; exit 0; fi
+
+if [ "$YES" != 1 ]; then
+  [ -t 0 ] || die "not a terminal: add --yes to confirm"
+  printf 'Overwrite these paths on %s? Type RESTORE: ' "${T:-this Pi}"
+  read -r answer; [ "$answer" = RESTORE ] || die "cancelled"
+fi
+
+# --- stop ---------------------------------------------------------------------------------------
+unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+if [ "$SERVICES" = 1 ]; then
+  for u in $STOP_ORDER; do unit_exists "$u" && { systemctl stop "$u" || true; log "stopped $u"; }; done
+fi
+
+# --- snapshot of what is there now --------------------------------------------------------------
+SNAPDIR="$T/var/backups/basestation"; mkdir -p "$SNAPDIR"; chmod 700 "$SNAPDIR"
+SNAP="$SNAPDIR/pre-restore-$(date -u +%Y%m%d-%H%M%SZ).tgz"
+existing=$(cd "$T/" && for p in $plan_state $plan_sys; do [ -e "$p" ] && echo "$p"; done; true)
+if [ -n "$existing" ]; then
+  (umask 077; cd "$T/" && tar -czf "$SNAP" $existing)
+  log "previous state saved to $SNAP"
+fi
+
+# --- copy ---------------------------------------------------------------------------------------
+copy_tree() {  # copy_tree REL: tar keeps owner names, so the new Pi's mesher uid is used
+  (cd "$WORK/root" && tar -c "$1") | tar -x -C "$T/"
+}
+for p in $plan_state; do
+  if echo " $REPLACE_PATHS " | grep -q " $p "; then rm -rf -- "$T/${p:?}"; fi   # T is "" for the real /
+  mkdir -p "$T/$(dirname "$p")"
+  copy_tree "$p"
+  log "restored /$p"
+done
+for f in $plan_sys; do mkdir -p "$T/$(dirname "$f")"; copy_tree "$f"; log "restored /$f (system)"; done
+
+# Owners by name: a fresh Pi may give the mesher user another uid than the old one.
+if id mesher >/dev/null 2>&1 && [ "$(id -u)" = 0 ]; then
+  for p in var/lib/mesher var/lib/basestation; do [ -e "$T/$p" ] && chown -R mesher:mesher "$T/$p"; done
+  [ -d "$T/etc/mesher" ] && chown -R root:mesher "$T/etc/mesher" && chmod 750 "$T/etc/mesher" && chmod 640 "$T"/etc/mesher/*.env 2>/dev/null || true
+  [ -d "$T/srv/media/Tracks" ] && getent group admin >/dev/null && chgrp -R admin "$T/srv/media/Tracks" || true
+fi
+[ -d "$T/etc/NetworkManager/system-connections" ] && chmod 600 "$T"/etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
+[ -d "$T/etc/cloudflared" ] && chmod 600 "$T"/etc/cloudflared/*.json 2>/dev/null || true
+[ -f "$T/etc/basestation/console.json" ] && chmod 600 "$T/etc/basestation/console.json"
+chmod 600 "$T"/etc/ssh/ssh_host_*_key 2>/dev/null || true
+
+if [ "$SERVICES" = 1 ] || [ -z "$T" ]; then
+  systemctl daemon-reload 2>/dev/null || true
+  command -v udevadm >/dev/null && udevadm control --reload 2>/dev/null || true
+  command -v nmcli >/dev/null && nmcli connection reload 2>/dev/null || true
+fi
+
+# --- start + verify -----------------------------------------------------------------------------
+if [ "$SERVICES" = 1 ] && [ "$START" = 1 ]; then
+  for u in $START_ORDER; do
+    unit_exists "$u" || continue
+    systemctl start "$u" || log "WARNING: $u did not start (journalctl -u $u)"
+    log "started $u"
+    [ "$u" = rnsd.service ] && sleep "${RESTORE_RNSD_SETTLE:-5}"
+  done
+  key=$(sed -n 's/^MESHER_API_KEY=//p' "$T/etc/mesher/mesher.env" 2>/dev/null | head -1)
+  live=$(python3 - "$API" "$key" "$WAIT" <<'PY' || true
+import json, sys, time, urllib.request
+url, key, wait = sys.argv[1], sys.argv[2], float(sys.argv[3])
+end = time.time() + wait
+while True:
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            print(json.load(r).get("lxmf_address", "")); break
+    except Exception:
+        if time.time() > end:
+            break
+        time.sleep(2)
+PY
+  )
+  if [ -z "$live" ]; then
+    log "WARNING: Mesher's API did not answer within ${WAIT}s; the files are restored (address $got). Check: systemctl status mesher"
+    exit 3
+  elif [ "$live" != "$EXPECT" ]; then
+    die "Mesher now runs as $live, expected $EXPECT (previous state: $SNAP)"
+  fi
+  log "Mesher is up as $live: same LXMF address as before"
+fi
+log "done. Reboot once: NetworkManager picks up restored Wi-Fi/Ethernet profiles and sshd the restored host keys."

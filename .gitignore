@@ -1,0 +1,26 @@
+# Secrets and node state: never commit
+keys/*
+!keys/.gitignore
+!keys/README.md
+!keys/pi-secrets.env.example
+backups/
+field-logs/
+*.agekey
+*.key
+*.env
+!*.env.example
+
+# Build output
+firmware/build/
+host/build/
+dist/
+*.img
+*.img.xz
+*.img.zst
+
+# Python / OS clutter
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
